@@ -1,27 +1,123 @@
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
-index bd770e285e71b7f1e642634c23c3a811fcbe70eb..eddd3a540318fad3004445549e5681d1d74ffc59 100644
+index bd770e285e71b7f1e642634c23c3a811fcbe70eb..8f74a396ed074c8eb92e19a7f99cf34a0355d134 100644
 --- a/apps/desktop/package.json
 +++ b/apps/desktop/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "@t3tools/desktop",
 -  "version": "0.1.11",
-+  "version": "0.1.12-maki.1",
++  "version": "0.1.12-maki.2",
    "private": true,
    "type": "module",
    "main": "dist-electron/boot.cjs",
 diff --git a/apps/server/package.json b/apps/server/package.json
-index 89d5cef81770ce7104044af6350bf5a79f591f40..07e935b54a3b977cc7a8846a75d78aa33f2d3c70 100644
+index 89d5cef81770ce7104044af6350bf5a79f591f40..f4875a527a902ae8cccbac93a819e53c24b2638a 100644
 --- a/apps/server/package.json
 +++ b/apps/server/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "t3",
 -  "version": "0.1.11",
-+  "version": "0.1.12-maki.1",
++  "version": "0.1.12-maki.2",
    "license": "MIT",
    "repository": {
      "type": "git",
+diff --git a/apps/server/src/provider/antigravityUsageLimits.test.ts b/apps/server/src/provider/antigravityUsageLimits.test.ts
+index eec70e2e44fcee8c66fce006c69ce63880aa3172..c481eaf981453307510ca9b8dc67de281913ad36 100644
+--- a/apps/server/src/provider/antigravityUsageLimits.test.ts
++++ b/apps/server/src/provider/antigravityUsageLimits.test.ts
+@@ -523,7 +523,7 @@ describe("Antigravity subscription limits", () => {
+     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+   );
+ 
+-  it.effect("labels Argon and Carbon quotas apart from the default Gemini quota", () =>
++  it.effect("labels Argon, Carbon, and Neon quotas apart from the default Gemini quota", () =>
+     Effect.gen(function* () {
+       const { probe } = yield* fixture({
+         summary: {
+@@ -545,6 +545,16 @@ describe("Antigravity subscription limits", () => {
+               displayName: " ",
+               buckets: [{ bucketId: "gemini-carbon-5h", window: "5h", remainingFraction: 0.8 }],
+             },
++            {
++              displayName: "Gemini 4 Neon",
++              buckets: [
++                { bucketId: "gemini-neon-wtu-weekly", window: "weekly", remainingFraction: 0.5 },
++              ],
++            },
++            {
++              displayName: " ",
++              buckets: [{ bucketId: "gemini-neon-5h", window: "5h", remainingFraction: 0.9 }],
++            },
+           ],
+         },
+       });
+@@ -554,6 +564,8 @@ describe("Antigravity subscription limits", () => {
+       expect(byId.get("gemini-argon-wtu-weekly")?.label).toBe("Gemini 4 Argon · Weekly");
+       expect(byId.get("gemini-carbon-wtu-weekly")?.label).toBe("Gemini 4 Carbon · Weekly");
+       expect(byId.get("gemini-carbon-5h")?.label).toBe("Gemini Carbon · 5-hour");
++      expect(byId.get("gemini-neon-wtu-weekly")?.label).toBe("Gemini 4 Neon · Weekly");
++      expect(byId.get("gemini-neon-5h")?.label).toBe("Gemini Neon · 5-hour");
+     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+   );
+ 
+diff --git a/apps/server/src/provider/antigravityUsageLimits.ts b/apps/server/src/provider/antigravityUsageLimits.ts
+index fadf2207c31f2e9dce51c0bf1c1cd55068a036c0..5d3d8784867ea0c112b8f6c36a154aa0f94adb71 100644
+--- a/apps/server/src/provider/antigravityUsageLimits.ts
++++ b/apps/server/src/provider/antigravityUsageLimits.ts
+@@ -258,16 +258,18 @@ function summaryWindows(summary: typeof Summary.Type, requestedAt: number) {
+   for (const group of groups ?? []) {
+     for (const bucket of group.buckets ?? []) {
+       if (bucket.disabled) continue;
+-      // Argon and Carbon are metered separately from the default Gemini buckets.
++      // Argon, Carbon, and Neon are metered separately from the default Gemini buckets.
+       const family = bucket.bucketId.startsWith("gemini-argon-")
+         ? group.displayName?.trim() || "Gemini Argon"
+         : bucket.bucketId.startsWith("gemini-carbon-")
+           ? group.displayName?.trim() || "Gemini Carbon"
+-          : bucket.bucketId.startsWith("gemini-")
+-            ? "Gemini"
+-            : bucket.bucketId.startsWith("3p-")
+-              ? "Claude & GPT (shared)"
+-              : group.displayName?.trim() || bucket.bucketId;
++          : bucket.bucketId.startsWith("gemini-neon-")
++            ? group.displayName?.trim() || "Gemini Neon"
++            : bucket.bucketId.startsWith("gemini-")
++              ? "Gemini"
++              : bucket.bucketId.startsWith("3p-")
++                ? "Claude & GPT (shared)"
++                : group.displayName?.trim() || bucket.bucketId;
+       const weekly = bucket.window === "weekly";
+       const session = bucket.window === "5h";
+       const windowDurationMins = SUMMARY_WINDOW_MINS.get(bucket.window ?? "");
+diff --git a/apps/server/src/provider/model-manifest.json b/apps/server/src/provider/model-manifest.json
+index 09dcf0f752448dac042512f931401c2e01a48f49..8e97e744919e6c24a78183edfe933a2e42ed3790 100644
+--- a/apps/server/src/provider/model-manifest.json
++++ b/apps/server/src/provider/model-manifest.json
+@@ -1,6 +1,6 @@
+ {
+   "version": 1,
+-  "updatedAt": "2026-11-20T23:50:00Z",
++  "updatedAt": "2026-11-29T20:15:00Z",
+   "compatibility": [
+     {
+       "driver": "codex",
+@@ -141,6 +141,7 @@
+     ],
+     "claudeAgent": ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+     "antigravity": [
++      "gemini-4-neon",
+       "gemini-4-carbon",
+       "gemini-4-argon",
+       "gemini-3.8-flash",
+@@ -954,6 +955,7 @@
+       },
+       "profiles": {},
+       "models": [
++        { "slug": "gemini-4-neon", "name": "Gemini 4 Neon", "status": "current" },
+         {
+           "slug": "gemini-4-carbon",
+           "name": "Gemini 4 Carbon",
 diff --git a/apps/server/src/telemetry/AnalyticsService.test.ts b/apps/server/src/telemetry/AnalyticsService.test.ts
 index 8fe1698f4770cc84c8d4abee8dc8784c22cf4177..8beb3e7aa711950f7c2a7703482458c0a1c31747 100644
 --- a/apps/server/src/telemetry/AnalyticsService.test.ts
@@ -88,15 +184,38 @@ index 3d92a317fd2ed4d348ab2d20291f59d5ef83003a..5d45d5bb89455da7a09383ba5b28201f
        Effect.provideService(
          ConfigProvider.ConfigProvider,
          ConfigProvider.fromEnv({
+diff --git a/apps/server/src/usage/UsageLimitSources.test.ts b/apps/server/src/usage/UsageLimitSources.test.ts
+index 22321d4ad909f066c1849256355ec3a9a2d1a4b8..906ef8603380e61cabc80dfbd0266f94c783054a 100644
+--- a/apps/server/src/usage/UsageLimitSources.test.ts
++++ b/apps/server/src/usage/UsageLimitSources.test.ts
+@@ -512,6 +512,18 @@ it.each([
+     model: "gemini-4-argon-high",
+     expected: at(2),
+   },
++  {
++    name: "a Neon model waits only for the Neon quota",
++    accounts: [
++      {
++        driver: "antigravity",
++        models: ["gemini-4-neon"],
++        windows: [spent("gemini-neon-5h", 3), spent("gemini-carbon-weekly", 96)],
++      },
++    ],
++    model: "gemini-4-neon",
++    expected: at(3),
++  },
+ ])("hub pool reset: $name", ({ accounts, model, expected }) => {
+   expect(
+     UsageLimitSources.hubPoolResetAt(
 diff --git a/apps/web/package.json b/apps/web/package.json
-index 60a0e045f367f59e9e5ba372dcd95fbf6d673a8e..fe9acc2d2d464883b01a9331af4fc07c41671220 100644
+index 60a0e045f367f59e9e5ba372dcd95fbf6d673a8e..eaf207f487b4fee2b16bb8b52eada2f872b69fc1 100644
 --- a/apps/web/package.json
 +++ b/apps/web/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "@t3tools/web",
 -  "version": "0.1.11",
-+  "version": "0.1.12-maki.1",
++  "version": "0.1.12-maki.2",
    "private": true,
    "type": "module",
    "scripts": {
@@ -329,14 +448,14 @@ index 37374b79b1b04424085590207094af05565e11d8..d2ef1373f498a83d36e6839e22f5be89
      };
    }
 diff --git a/packages/contracts/package.json b/packages/contracts/package.json
-index 70b5d50d2e5dfab2cb1a065ed3378a99176b8210..b609687f59048291031cd61f1d2d08a196e52071 100644
+index 70b5d50d2e5dfab2cb1a065ed3378a99176b8210..86afc32218567b145b9f0d99a8bc62b4252b3141 100644
 --- a/packages/contracts/package.json
 +++ b/packages/contracts/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "@t3tools/contracts",
 -  "version": "0.1.11",
-+  "version": "0.1.12-maki.1",
++  "version": "0.1.12-maki.2",
    "private": true,
    "files": [
      "dist"
@@ -722,3 +841,26 @@ index 29267c634414deb32c9ab442b347104e8593530f..230bfb49c550b993927f1fbbbd772cb6
      ),
      Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
      Effect.orDie,
+diff --git a/packages/shared/src/usageLimits.ts b/packages/shared/src/usageLimits.ts
+index 77710a8d5852d6284404d9a7164292e44d5b0ca6..b40fe6d3cc697e4965bd4986b88e497792c24cf8 100644
+--- a/packages/shared/src/usageLimits.ts
++++ b/packages/shared/src/usageLimits.ts
+@@ -934,10 +934,16 @@ export function instanceHubs(
+   return endpoint === undefined ? [] : sources.filter((source) => source.origin === endpoint);
+ }
+ 
+-// Antigravity meters Gemini Argon, Gemini Carbon, other Gemini, and Claude/GPT models apart.
++// Antigravity meters Gemini Argon, Gemini Carbon, Gemini Neon, other Gemini, and Claude/GPT models apart.
+ function antigravityQuotaFamily(id: string) {
+   if (!id.startsWith("gemini")) return "shared";
+-  return id.includes("argon") ? "argon" : id.includes("carbon") ? "carbon" : "gemini";
++  return id.includes("argon")
++    ? "argon"
++    : id.includes("carbon")
++      ? "carbon"
++      : id.includes("neon")
++        ? "neon"
++        : "gemini";
+ }
+ 
+ /** Each Antigravity quota blocks only the models it meters. */
