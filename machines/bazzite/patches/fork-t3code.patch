@@ -1,95 +1,27 @@
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
-index bd770e285e71b7f1e642634c23c3a811fcbe70eb..8f74a396ed074c8eb92e19a7f99cf34a0355d134 100644
+index 92a67f29471e23b1adeb764060f7874df2efd15f..03fe1b090c12aa99221bde4f1b2c4c28bdab5a6f 100644
 --- a/apps/desktop/package.json
 +++ b/apps/desktop/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "@t3tools/desktop",
--  "version": "0.1.11",
-+  "version": "0.1.12-maki.2",
+-  "version": "0.1.12",
++  "version": "0.1.13-maki.1",
    "private": true,
    "type": "module",
    "main": "dist-electron/boot.cjs",
 diff --git a/apps/server/package.json b/apps/server/package.json
-index 89d5cef81770ce7104044af6350bf5a79f591f40..f4875a527a902ae8cccbac93a819e53c24b2638a 100644
+index 033a4e5dd726ab0014d36030f366d45d4458da8e..7af9a37da686dcdd5f8fade8da119354c7827727 100644
 --- a/apps/server/package.json
 +++ b/apps/server/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "t3",
--  "version": "0.1.11",
-+  "version": "0.1.12-maki.2",
+-  "version": "0.1.12",
++  "version": "0.1.13-maki.1",
    "license": "MIT",
    "repository": {
      "type": "git",
-diff --git a/apps/server/src/provider/antigravityUsageLimits.test.ts b/apps/server/src/provider/antigravityUsageLimits.test.ts
-index eec70e2e44fcee8c66fce006c69ce63880aa3172..c481eaf981453307510ca9b8dc67de281913ad36 100644
---- a/apps/server/src/provider/antigravityUsageLimits.test.ts
-+++ b/apps/server/src/provider/antigravityUsageLimits.test.ts
-@@ -523,7 +523,7 @@ describe("Antigravity subscription limits", () => {
-     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-   );
- 
--  it.effect("labels Argon and Carbon quotas apart from the default Gemini quota", () =>
-+  it.effect("labels Argon, Carbon, and Neon quotas apart from the default Gemini quota", () =>
-     Effect.gen(function* () {
-       const { probe } = yield* fixture({
-         summary: {
-@@ -545,6 +545,16 @@ describe("Antigravity subscription limits", () => {
-               displayName: " ",
-               buckets: [{ bucketId: "gemini-carbon-5h", window: "5h", remainingFraction: 0.8 }],
-             },
-+            {
-+              displayName: "Gemini 4 Neon",
-+              buckets: [
-+                { bucketId: "gemini-neon-wtu-weekly", window: "weekly", remainingFraction: 0.5 },
-+              ],
-+            },
-+            {
-+              displayName: " ",
-+              buckets: [{ bucketId: "gemini-neon-5h", window: "5h", remainingFraction: 0.9 }],
-+            },
-           ],
-         },
-       });
-@@ -554,6 +564,8 @@ describe("Antigravity subscription limits", () => {
-       expect(byId.get("gemini-argon-wtu-weekly")?.label).toBe("Gemini 4 Argon · Weekly");
-       expect(byId.get("gemini-carbon-wtu-weekly")?.label).toBe("Gemini 4 Carbon · Weekly");
-       expect(byId.get("gemini-carbon-5h")?.label).toBe("Gemini Carbon · 5-hour");
-+      expect(byId.get("gemini-neon-wtu-weekly")?.label).toBe("Gemini 4 Neon · Weekly");
-+      expect(byId.get("gemini-neon-5h")?.label).toBe("Gemini Neon · 5-hour");
-     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-   );
- 
-diff --git a/apps/server/src/provider/antigravityUsageLimits.ts b/apps/server/src/provider/antigravityUsageLimits.ts
-index fadf2207c31f2e9dce51c0bf1c1cd55068a036c0..5d3d8784867ea0c112b8f6c36a154aa0f94adb71 100644
---- a/apps/server/src/provider/antigravityUsageLimits.ts
-+++ b/apps/server/src/provider/antigravityUsageLimits.ts
-@@ -258,16 +258,18 @@ function summaryWindows(summary: typeof Summary.Type, requestedAt: number) {
-   for (const group of groups ?? []) {
-     for (const bucket of group.buckets ?? []) {
-       if (bucket.disabled) continue;
--      // Argon and Carbon are metered separately from the default Gemini buckets.
-+      // Argon, Carbon, and Neon are metered separately from the default Gemini buckets.
-       const family = bucket.bucketId.startsWith("gemini-argon-")
-         ? group.displayName?.trim() || "Gemini Argon"
-         : bucket.bucketId.startsWith("gemini-carbon-")
-           ? group.displayName?.trim() || "Gemini Carbon"
--          : bucket.bucketId.startsWith("gemini-")
--            ? "Gemini"
--            : bucket.bucketId.startsWith("3p-")
--              ? "Claude & GPT (shared)"
--              : group.displayName?.trim() || bucket.bucketId;
-+          : bucket.bucketId.startsWith("gemini-neon-")
-+            ? group.displayName?.trim() || "Gemini Neon"
-+            : bucket.bucketId.startsWith("gemini-")
-+              ? "Gemini"
-+              : bucket.bucketId.startsWith("3p-")
-+                ? "Claude & GPT (shared)"
-+                : group.displayName?.trim() || bucket.bucketId;
-       const weekly = bucket.window === "weekly";
-       const session = bucket.window === "5h";
-       const windowDurationMins = SUMMARY_WINDOW_MINS.get(bucket.window ?? "");
 diff --git a/apps/server/src/provider/model-manifest.json b/apps/server/src/provider/model-manifest.json
 index 09dcf0f752448dac042512f931401c2e01a48f49..8e97e744919e6c24a78183edfe933a2e42ed3790 100644
 --- a/apps/server/src/provider/model-manifest.json
@@ -119,10 +51,10 @@ index 09dcf0f752448dac042512f931401c2e01a48f49..8e97e744919e6c24a78183edfe933a2e
            "slug": "gemini-4-carbon",
            "name": "Gemini 4 Carbon",
 diff --git a/apps/server/src/telemetry/AnalyticsService.test.ts b/apps/server/src/telemetry/AnalyticsService.test.ts
-index 8fe1698f4770cc84c8d4abee8dc8784c22cf4177..8beb3e7aa711950f7c2a7703482458c0a1c31747 100644
+index 4455c8cb9442920a4ac8ae21a722efa0d0bc5dd0..f4b2a1c709f01ed821d9692c47c854e79550d18d 100644
 --- a/apps/server/src/telemetry/AnalyticsService.test.ts
 +++ b/apps/server/src/telemetry/AnalyticsService.test.ts
-@@ -324,14 +324,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
+@@ -328,14 +328,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
        }),
    );
  
@@ -143,18 +75,18 @@ index 8fe1698f4770cc84c8d4abee8dc8784c22cf4177..8beb3e7aa711950f7c2a7703482458c0
    );
  
 diff --git a/apps/server/src/telemetry/AnalyticsService.ts b/apps/server/src/telemetry/AnalyticsService.ts
-index 3d92a317fd2ed4d348ab2d20291f59d5ef83003a..5d45d5bb89455da7a09383ba5b28201f697c3609 100644
+index 160c721e85afe6b3a8a02e286e5398dd5c601454..a47307a2cde01e558e2ba3f72f874ba34ebc45fc 100644
 --- a/apps/server/src/telemetry/AnalyticsService.ts
 +++ b/apps/server/src/telemetry/AnalyticsService.ts
 @@ -1,6 +1,6 @@
- // T3 ingest retains events and forwards to PostHog; UUIDs deduplicate retries there.
+ // T3 ingest retains events and deduplicates retries by UUID.
  import * as HostProcess from "@t3tools/shared/HostProcess";
 -import { isCiEnvironment, isDoNotTrackSet } from "@t3tools/shared/otelEnvironment";
 +import { isDoNotTrackSet } from "@t3tools/shared/otelEnvironment";
  import type { ClientOs } from "@t3tools/contracts";
  import * as Clock from "effect/Clock";
  import * as Config from "effect/Config";
-@@ -127,21 +127,24 @@ export const make = Effect.gen(function* () {
+@@ -152,21 +152,24 @@ export const make = Effect.gen(function* () {
    const telemetryConfig = yield* TelemetryEnvConfig;
    const hostEnvironment = yield* HostProcess.Environment;
    const awaitingShellConsent = hostEnvironment.T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING === "1";
@@ -184,41 +116,143 @@ index 3d92a317fd2ed4d348ab2d20291f59d5ef83003a..5d45d5bb89455da7a09383ba5b28201f
        Effect.provideService(
          ConfigProvider.ConfigProvider,
          ConfigProvider.fromEnv({
-diff --git a/apps/server/src/usage/UsageLimitSources.test.ts b/apps/server/src/usage/UsageLimitSources.test.ts
-index 22321d4ad909f066c1849256355ec3a9a2d1a4b8..906ef8603380e61cabc80dfbd0266f94c783054a 100644
---- a/apps/server/src/usage/UsageLimitSources.test.ts
-+++ b/apps/server/src/usage/UsageLimitSources.test.ts
-@@ -512,6 +512,18 @@ it.each([
-     model: "gemini-4-argon-high",
-     expected: at(2),
-   },
-+  {
-+    name: "a Neon model waits only for the Neon quota",
-+    accounts: [
-+      {
-+        driver: "antigravity",
-+        models: ["gemini-4-neon"],
-+        windows: [spent("gemini-neon-5h", 3), spent("gemini-carbon-weekly", 96)],
-+      },
-+    ],
-+    model: "gemini-4-neon",
-+    expected: at(3),
-+  },
- ])("hub pool reset: $name", ({ accounts, model, expected }) => {
-   expect(
-     UsageLimitSources.hubPoolResetAt(
+diff --git a/apps/web/index.html b/apps/web/index.html
+index 7f8be6fa934c7776090420a590fcf618f0b73421..d3f1e1e40160c29f9369bf0a92ae76ac92fa777a 100644
+--- a/apps/web/index.html
++++ b/apps/web/index.html
+@@ -7,8 +7,8 @@
+       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+     />
+     <meta name="theme-color" content="#000000" />
+-    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
++    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
++    <link rel="apple-touch-icon" href="/favicon.svg" />
+     <link rel="manifest" href="/manifest.webmanifest" />
+     <script>
+       (() => {
+@@ -690,13 +690,13 @@
+       if (desktopDisplayName) document.title = desktopDisplayName;
+     </script>
+     <!-- vite.config.ts stamps the web build's channel into this title. -->
+-    <title>T3 Code</title>
++    <title>Tack</title>
+   </head>
+   <body>
+     <div id="root">
+       <div id="boot-shell">
+-        <div id="boot-shell-card" aria-label="T3 Code splash screen">
+-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
++        <div id="boot-shell-card" aria-label="Tack splash screen">
++          <img id="boot-shell-logo" src="/favicon.svg" alt="Tack" />
+           <p id="boot-shell-progress" role="status" aria-live="polite"></p>
+         </div>
+       </div>
 diff --git a/apps/web/package.json b/apps/web/package.json
-index 60a0e045f367f59e9e5ba372dcd95fbf6d673a8e..eaf207f487b4fee2b16bb8b52eada2f872b69fc1 100644
+index b659755c899bd98db4c6d532d5c9ff902abb8932..271fd51afe22497d01c943a8613c64ee1404873b 100644
 --- a/apps/web/package.json
 +++ b/apps/web/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "@t3tools/web",
--  "version": "0.1.11",
-+  "version": "0.1.12-maki.2",
+-  "version": "0.1.12",
++  "version": "0.1.13-maki.1",
    "private": true,
    "type": "module",
    "scripts": {
+diff --git a/apps/web/public/favicon.svg b/apps/web/public/favicon.svg
+new file mode 100644
+index 0000000000000000000000000000000000000000..37e88d9a7b9f039c53e53432657ecbfa07407441
+--- /dev/null
++++ b/apps/web/public/favicon.svg
+@@ -0,0 +1,5 @@
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
++  <rect width="64" height="64" rx="14" fill="#18181b" />
++  <rect x="1.5" y="1.5" width="61" height="61" rx="12.5" stroke="#3f3f46" stroke-width="2" />
++  <path d="M18 20H46V27H35.5V47H28.5V27H18V20Z" fill="#fafafa" />
++</svg>
+diff --git a/apps/web/public/manifest.webmanifest b/apps/web/public/manifest.webmanifest
+index 26d1c2e0d38a0557683973879497501223f522cd..2df29d43f7cb7b4c2bbd8a74c042a07e11993f92 100644
+--- a/apps/web/public/manifest.webmanifest
++++ b/apps/web/public/manifest.webmanifest
+@@ -1,7 +1,7 @@
+ {
+   "id": "/",
+-  "name": "T3 Code",
+-  "short_name": "T3 Code",
++  "name": "Tack",
++  "short_name": "Tack",
+   "start_url": "/",
+   "scope": "/",
+   "display": "standalone",
+@@ -9,25 +9,9 @@
+   "theme_color": "#161616",
+   "icons": [
+     {
+-      "src": "/favicon-32x32.png",
+-      "sizes": "32x32",
+-      "type": "image/png"
+-    },
+-    {
+-      "src": "/apple-touch-icon.png",
+-      "sizes": "180x180",
+-      "type": "image/png"
+-    },
+-    {
+-      "src": "/icon-192x192.png",
+-      "sizes": "192x192",
+-      "type": "image/png",
+-      "purpose": "any"
+-    },
+-    {
+-      "src": "/icon-512x512.png",
+-      "sizes": "512x512",
+-      "type": "image/png",
++      "src": "/favicon.svg",
++      "sizes": "any",
++      "type": "image/svg+xml",
+       "purpose": "any"
+     }
+   ]
+diff --git a/apps/web/src/branding.logic.ts b/apps/web/src/branding.logic.ts
+index 3071a6c0956ee665b9b9ff0416f965c9731caed1..693aa6cc6e75812fe223ebc6a07541dbd8de389a 100644
+--- a/apps/web/src/branding.logic.ts
++++ b/apps/web/src/branding.logic.ts
+@@ -24,7 +24,7 @@ export function resolveWebAppStageLabel(input: {
+ }): string {
+   return (
+     // oxlint-disable-next-line t3code/no-untranslated-copy -- release channel name, part of the product name
+-    resolveHostedAppChannelLabel(input.hostedAppChannel) ?? (input.development ? "Dev" : "Beta")
++    resolveHostedAppChannelLabel(input.hostedAppChannel) ?? (input.development ? "Dev" : "Latest")
+   );
+ }
+ 
+diff --git a/apps/web/src/branding.ts b/apps/web/src/branding.ts
+index bf5b76f0dd1b7a4dd698ea943eaa0cc0520c2b82..6c4d60f6796cc1f19f3077a21dc84f3398d16f27 100644
+--- a/apps/web/src/branding.ts
++++ b/apps/web/src/branding.ts
+@@ -19,7 +19,7 @@ const hostedAppChannel = import.meta.env.VITE_HOSTED_APP_CHANNEL?.trim().toLower
+ export const HOSTED_APP_CHANNEL =
+   hostedAppChannel === "latest" || hostedAppChannel === "nightly" ? hostedAppChannel : null;
+ export const HOSTED_APP_CHANNEL_LABEL = resolveHostedAppChannelLabel(HOSTED_APP_CHANNEL);
+-export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "T3 Code";
++export const APP_BASE_NAME = injectedDesktopAppBranding?.baseName ?? "Tack";
+ export const APP_STAGE_LABEL =
+   injectedDesktopAppBranding?.stageLabel ??
+   resolveWebAppStageLabel({
+diff --git a/apps/web/src/components/chat/McpAppFrame.browser.test.tsx b/apps/web/src/components/chat/McpAppFrame.browser.test.tsx
+index 5d1dc6a2611d74c9177864979017998e65d59af9..11cfe90791599b4b7f4c18d1d832d830d32d13bb 100644
+--- a/apps/web/src/components/chat/McpAppFrame.browser.test.tsx
++++ b/apps/web/src/components/chat/McpAppFrame.browser.test.tsx
+@@ -179,7 +179,7 @@ describe("McpAppFrame", () => {
+     await expect
+       .element(
+         screen.getByText(
+-          "The Demo app needs a newer T3 Code server on this environment. Update the server to use it.",
++          "The Demo app needs a newer Tack server on this environment. Update the server to use it.",
+         ),
+       )
+       .toBeInTheDocument();
 diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
 index 3eac602eb5dec540ba98655d9cc0b509f84557eb..0b47de6fd5318eef285ab0083f1c117b8ba10139 100644
 --- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
@@ -259,11 +293,88 @@ index 3eac602eb5dec540ba98655d9cc0b509f84557eb..0b47de6fd5318eef285ab0083f1c117b
        </div>
      </ThreadDetailsSection>
    );
+diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
+index 637921f1f91003578bf0bc5acf1a89ea113227b8..a6abfd59fef80f45cb14bb3e8719f6433b21f370 100644
+--- a/apps/web/src/components/sidebar/SidebarChrome.tsx
++++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
+@@ -2,7 +2,7 @@ import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } fr
+ import type { ReactNode } from "react";
+ import { T, useGT } from "gt-react";
+ import { memo } from "react";
+-import { Link, useLocation, useNavigate } from "@tanstack/react-router";
++import { useLocation, useNavigate } from "@tanstack/react-router";
+ 
+ import { useAtomValue } from "@effect/atom-react";
+ import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+@@ -15,7 +15,6 @@ import {
+ import { primaryServerKeybindingsAtom } from "../../state/server";
+ import { cn } from "../../lib/utils";
+ import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+-import { T3Wordmark } from "../T3Wordmark";
+ import {
+   resolveEnvironmentIdentificationPillLabel,
+   resolveSidebarStageBackdropVariant,
+@@ -77,7 +76,6 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
+       </div>
+       <div className="relative z-10 flex h-8 min-w-0 flex-1 flex-wrap content-start items-center gap-x-2 overflow-hidden py-0.5">
+         <div className="flex shrink-0 items-center gap-1">
+-          <SidebarBrand onBackdrop={backdropVariant !== null} />
+           {isElectron ? (
+             <div className="hidden items-center md:flex">
+               <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
+@@ -117,7 +115,6 @@ export function SidebarBrandWidthProbe({
+       ref={observeWidth}
+     >
+       <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
+-        <SidebarBrandMark onBackdrop={false} />
+         {isElectron ? <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" /> : null}
+       </div>
+     </div>
+@@ -168,39 +165,6 @@ function HistoryNavigationButton({
+   );
+ }
+ 
+-function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+-  const gt = useGT();
+-  return (
+-    <Link
+-      aria-label={gt("T3 Code home")}
+-      className={cn(
+-        "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
+-        onBackdrop ? "text-white" : "text-foreground",
+-      )}
+-      to="/"
+-    >
+-      <SidebarBrandMark onBackdrop={onBackdrop} />
+-    </Link>
+-  );
+-}
+-
+-function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
+-  return (
+-    <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
+-      <T3Wordmark aria-label="T3" className="h-[1cap] w-auto shrink-0" />
+-      <span
+-        className={cn(
+-          "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
+-          onBackdrop ? "text-white/70" : "text-muted-foreground",
+-        )}
+-      >
+-        {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+-        {"Code"}
+-      </span>
+-    </span>
+-  );
+-}
+-
+ function SidebarUtilityItem({
+   icon,
+   label,
 diff --git a/apps/web/src/i18n/translations/de.json b/apps/web/src/i18n/translations/de.json
-index 5fd6ff3ede89a7a81d36e15752bc754a650fb624..69a7aa7d42d577fcc3c2aa9155a3bf3b11957050 100644
+index ebebb8d288b1f801ca9db4addc7720f739052541..4d3a30da3c805d8fef569f79f8de51a30c6233f1 100644
 --- a/apps/web/src/i18n/translations/de.json
 +++ b/apps/web/src/i18n/translations/de.json
-@@ -4280,6 +4280,10 @@
+@@ -4293,6 +4293,10 @@
    "7c1d4c58aeb9e1b3": "Kontext: {used} % genutzt",
    "4214d97447ddd9e9": "Kontext: {usedTokens} Tokens genutzt",
    "66be4fb43249bbd2": "{used} von {max} Tokens",
@@ -275,10 +386,10 @@ index 5fd6ff3ede89a7a81d36e15752bc754a650fb624..69a7aa7d42d577fcc3c2aa9155a3bf3b
    "ebb26f93fb83a71b": "{label}: {left} % übrig",
    "1b16346722b65812": "{timeLeft} % des Zeitfensters übrig",
 diff --git a/apps/web/src/i18n/translations/en.json b/apps/web/src/i18n/translations/en.json
-index fa018a7c51464a86d51b73fcc252d2587a19221b..7bca46998474c629992869ded6c9b14be079b291 100644
+index f07c9c1f0d6da89c18783f24078c82d9251f67a2..888ce5fa7bb0fa5be77e26b28e3a582f860d67bf 100644
 --- a/apps/web/src/i18n/translations/en.json
 +++ b/apps/web/src/i18n/translations/en.json
-@@ -4279,6 +4279,10 @@
+@@ -4292,6 +4292,10 @@
    "7c1d4c58aeb9e1b3": "Context: {used}% used",
    "4214d97447ddd9e9": "Context: {usedTokens} tokens used",
    "66be4fb43249bbd2": "{used} of {max} tokens",
@@ -290,10 +401,10 @@ index fa018a7c51464a86d51b73fcc252d2587a19221b..7bca46998474c629992869ded6c9b14b
    "ebb26f93fb83a71b": "{label}: {left}% left",
    "1b16346722b65812": "{timeLeft}% of the window left",
 diff --git a/apps/web/src/i18n/translations/es.json b/apps/web/src/i18n/translations/es.json
-index 50309bfa62b158db0c0c20e158e2b1c529157129..05171ed8ba9ee7268c19cfe3ec150ded82f4283d 100644
+index 51ad556830c87183b8295e6b880869ba6069912f..b0ce01b172af02791782743d0eba583232f35b5c 100644
 --- a/apps/web/src/i18n/translations/es.json
 +++ b/apps/web/src/i18n/translations/es.json
-@@ -4277,6 +4277,10 @@
+@@ -4290,6 +4290,10 @@
    "7c1d4c58aeb9e1b3": "Contexto: {used} % usado",
    "4214d97447ddd9e9": "Contexto: {usedTokens} tokens usados",
    "66be4fb43249bbd2": "{used} de {max} tokens",
@@ -305,10 +416,10 @@ index 50309bfa62b158db0c0c20e158e2b1c529157129..05171ed8ba9ee7268c19cfe3ec150ded
    "ebb26f93fb83a71b": "{label}: {left} % restante",
    "1b16346722b65812": "Queda un {timeLeft}% de la ventana",
 diff --git a/apps/web/src/i18n/translations/fr.json b/apps/web/src/i18n/translations/fr.json
-index ef718bab748889edb8d1901a522913b6b5276b8e..374c96319aa0c0ab1447527326daacb60ac8917a 100644
+index 7cb78bf164b121d4df7193840a118430fb73bddd..363659aad561ab23d8ddb457cb1742a31b936ccb 100644
 --- a/apps/web/src/i18n/translations/fr.json
 +++ b/apps/web/src/i18n/translations/fr.json
-@@ -4278,6 +4278,10 @@
+@@ -4291,6 +4291,10 @@
    "7c1d4c58aeb9e1b3": "Contexte : {used} % utilisé",
    "4214d97447ddd9e9": "Contexte : {usedTokens} tokens utilisés",
    "66be4fb43249bbd2": "{used} tokens sur {max}",
@@ -320,10 +431,10 @@ index ef718bab748889edb8d1901a522913b6b5276b8e..374c96319aa0c0ab1447527326daacb6
    "ebb26f93fb83a71b": "{label} : {left} % restant",
    "1b16346722b65812": "{timeLeft} % de la fenêtre restant",
 diff --git a/apps/web/src/i18n/translations/ja.json b/apps/web/src/i18n/translations/ja.json
-index 206f1bbddfd7c4b96a1c5274fa25d9c66f7954de..1bbe3fe1ae18d945126e48ec649026eedfb86de8 100644
+index ba87bfdead1ad49bdd110f97af7cdd4fc039c4e4..ae30f1b3cee7cebaeeee695ce4aae193592ba79c 100644
 --- a/apps/web/src/i18n/translations/ja.json
 +++ b/apps/web/src/i18n/translations/ja.json
-@@ -4267,6 +4267,10 @@
+@@ -4280,6 +4280,10 @@
    "7c1d4c58aeb9e1b3": "コンテキスト: {used}% 使用",
    "4214d97447ddd9e9": "コンテキスト: {usedTokens} トークン使用",
    "66be4fb43249bbd2": "{used} / {max} トークン",
@@ -335,10 +446,10 @@ index 206f1bbddfd7c4b96a1c5274fa25d9c66f7954de..1bbe3fe1ae18d945126e48ec649026ee
    "ebb26f93fb83a71b": "{label}: 残り {left}%",
    "1b16346722b65812": "期間の残り {timeLeft}%",
 diff --git a/apps/web/src/i18n/translations/ko.json b/apps/web/src/i18n/translations/ko.json
-index 18acb6158025985d14f55401cacd9937cfaca11f..77999d7c00720aa1bdaee49803d357e889d7614e 100644
+index 99a605a50ae9239d8fec8435d6154b0521a681cb..aea48aeeeba96d58a68d7337d5112a701b2754c1 100644
 --- a/apps/web/src/i18n/translations/ko.json
 +++ b/apps/web/src/i18n/translations/ko.json
-@@ -4264,6 +4264,10 @@
+@@ -4277,6 +4277,10 @@
    "7c1d4c58aeb9e1b3": "컨텍스트: {used}% 사용됨",
    "4214d97447ddd9e9": "컨텍스트: 토큰 {usedTokens}개 사용됨",
    "66be4fb43249bbd2": "토큰 {max}개 중 {used}개",
@@ -350,10 +461,10 @@ index 18acb6158025985d14f55401cacd9937cfaca11f..77999d7c00720aa1bdaee49803d357e8
    "ebb26f93fb83a71b": "{label}: {left}% 남음",
    "1b16346722b65812": "기간 {timeLeft}% 남음",
 diff --git a/apps/web/src/i18n/translations/pt-BR.json b/apps/web/src/i18n/translations/pt-BR.json
-index 05b2204a445ae3025d7f0691ca48dc0d17f1a71b..4230f6b99930d5d88a7a484dd4afa01962c0900a 100644
+index 4b25fae6328b0e0caf88ebd89f877df58eab288b..1be1b676da640e186718761546bf2094fea20757 100644
 --- a/apps/web/src/i18n/translations/pt-BR.json
 +++ b/apps/web/src/i18n/translations/pt-BR.json
-@@ -4277,6 +4277,10 @@
+@@ -4290,6 +4290,10 @@
    "7c1d4c58aeb9e1b3": "Contexto: {used}% usado",
    "4214d97447ddd9e9": "Contexto: {usedTokens} tokens usados",
    "66be4fb43249bbd2": "{used} de {max} tokens",
@@ -365,10 +476,10 @@ index 05b2204a445ae3025d7f0691ca48dc0d17f1a71b..4230f6b99930d5d88a7a484dd4afa019
    "ebb26f93fb83a71b": "{label}: {left}% restante",
    "1b16346722b65812": "{timeLeft}% da janela restante",
 diff --git a/apps/web/src/i18n/translations/ru.json b/apps/web/src/i18n/translations/ru.json
-index 3556dd9455160491b154c25d06230bbb4d5b35ab..33a97de884c82fef83ae17c02ce1402bbb76414a 100644
+index 20cdd8617f61ba05b169155ca204d84fce36b5c6..c31ce36abfb53b3729c603dedc15a33f593593e4 100644
 --- a/apps/web/src/i18n/translations/ru.json
 +++ b/apps/web/src/i18n/translations/ru.json
-@@ -4277,6 +4277,10 @@
+@@ -4290,6 +4290,10 @@
    "7c1d4c58aeb9e1b3": "Контекст: использовано {used}%",
    "4214d97447ddd9e9": "Контекст: использовано токенов: {usedTokens}",
    "66be4fb43249bbd2": "{used} из {max} токенов",
@@ -380,10 +491,10 @@ index 3556dd9455160491b154c25d06230bbb4d5b35ab..33a97de884c82fef83ae17c02ce1402b
    "ebb26f93fb83a71b": "{label}: осталось {left}%",
    "1b16346722b65812": "От окна осталось {timeLeft}%",
 diff --git a/apps/web/src/i18n/translations/sv.json b/apps/web/src/i18n/translations/sv.json
-index 6b559d46a1f99db089f533cbb04a45cfd0c0dd17..c5335007a5960c5720a63d44963f31b955886aef 100644
+index dec8130de522acd420e5084593075c519002eec3..a42a3afdc1b23a5ad0284ddf9c5e7732156fcbbb 100644
 --- a/apps/web/src/i18n/translations/sv.json
 +++ b/apps/web/src/i18n/translations/sv.json
-@@ -4278,6 +4278,10 @@
+@@ -4291,6 +4291,10 @@
    "7c1d4c58aeb9e1b3": "Kontext: {used} % använt",
    "4214d97447ddd9e9": "Kontext: {usedTokens} token använda",
    "66be4fb43249bbd2": "{used} av {max} token",
@@ -395,10 +506,10 @@ index 6b559d46a1f99db089f533cbb04a45cfd0c0dd17..c5335007a5960c5720a63d44963f31b9
    "ebb26f93fb83a71b": "{label}: {left} % kvar",
    "1b16346722b65812": "{timeLeft} % av fönstret kvar",
 diff --git a/apps/web/src/i18n/translations/zh.json b/apps/web/src/i18n/translations/zh.json
-index 4d6210cc5e6d04990157c1c154adbe20fd976806..d70d1a6401354fcdbde511e1bfc9e66b09b881fa 100644
+index bb54babd6289397d32f2f9ded9805013049a8423..2e1d0a39bae6faf17edf598b11d17038516c8eca 100644
 --- a/apps/web/src/i18n/translations/zh.json
 +++ b/apps/web/src/i18n/translations/zh.json
-@@ -4283,6 +4283,10 @@
+@@ -4296,6 +4296,10 @@
    "7c1d4c58aeb9e1b3": "上下文：已使用 {used}%",
    "4214d97447ddd9e9": "上下文：已使用 {usedTokens} token",
    "66be4fb43249bbd2": "{used} / {max} token",
@@ -409,23 +520,32 @@ index 4d6210cc5e6d04990157c1c154adbe20fd976806..d70d1a6401354fcdbde511e1bfc9e66b
    "ee3ae58c8b38a425": "剩余 {left}%",
    "ebb26f93fb83a71b": "{label}：剩余 {left}%",
    "1b16346722b65812": "窗口剩余 {timeLeft}%",
+diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
+index c88106c8d56b7a8dfbf81258055292723967f57b..4aa858835b824c901a7ae842a0093639e9496984 100644
+--- a/apps/web/vite.config.ts
++++ b/apps/web/vite.config.ts
+@@ -260,7 +260,7 @@ function bootstrapTitlePlugin(): Plugin {
+         hostedAppChannel: configuredHostedAppChannel,
+         development,
+       });
+-      const title = formatAppDisplayName({ baseName: "T3 Code", stageLabel });
++      const title = formatAppDisplayName({ baseName: "Tack", stageLabel });
+       return html.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
+     },
+   };
 diff --git a/docs/user/telemetry.md b/docs/user/telemetry.md
-index 05ae99e2d1d312abcfa89bb1a9f96a6f1262a5c6..6474fa8005ef2462a6913252656cc44d21abf2ed 100644
+index 0227860d82937204fa2dd10a099a3429827bf9d6..13aa4af72445842073379af3ab870d1fb4e0ae2a 100644
 --- a/docs/user/telemetry.md
 +++ b/docs/user/telemetry.md
-@@ -76,10 +76,8 @@ To disable product events and relay tracing from the server, set
- `DO_NOT_TRACK=1` wins over `T3CODE_TELEMETRY_ENABLED=true`. Relay tracing also stops
- when `T3CODE_OTEL_SDK_DISABLED` or `OTEL_SDK_DISABLED` turns OpenTelemetry export off.
+@@ -8,6 +8,8 @@ The server sends usage events to `ingest.t3.codes` under a hashed random install
  
--On a CI runner, the server sends no product events or relay traces by default. It treats a run as
--CI when a common CI variable is set, such as `CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, or `JENKINS_URL`.
--`CI=false` and `CI=0` do not count. To send them from CI anyway, set
--`T3CODE_TELEMETRY_ENABLED=true`.
-+This build defaults to product usage events and server relay tracing off.
-+Set `T3CODE_TELEMETRY_ENABLED=true` before starting the server to opt in.
+ ## Disable telemetry
  
- An administrator can turn product events and relay tracing off in the server and desktop app with
- a [managed policy](./managed-policy.md#other-capabilities). This does not control traces sent by
++This build defaults to product usage events and server relay tracing off. Set `T3CODE_TELEMETRY_ENABLED=true` before starting the server to opt in.
++
+ - **Server / CLI**: Set `T3CODE_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1` before starting (`DO_NOT_TRACK=1` takes precedence). CI environments (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `JENKINS_URL`) disable telemetry by default unless `T3CODE_TELEMETRY_ENABLED=true`.
+ - **Desktop app**: Export `T3CODE_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1` in your shell profile (macOS/Linux) or user environment variables (Windows) and restart.
+ - **Managed policy**: Administrators can set `"telemetry": false` in [managed policy](./managed-policy.md#other-capabilities) for servers and desktop apps.
 diff --git a/packages/client-runtime/src/state/contextWindow.ts b/packages/client-runtime/src/state/contextWindow.ts
 index 37374b79b1b04424085590207094af05565e11d8..d2ef1373f498a83d36e6839e22f5be89a904b312 100644
 --- a/packages/client-runtime/src/state/contextWindow.ts
@@ -448,22 +568,22 @@ index 37374b79b1b04424085590207094af05565e11d8..d2ef1373f498a83d36e6839e22f5be89
      };
    }
 diff --git a/packages/contracts/package.json b/packages/contracts/package.json
-index 70b5d50d2e5dfab2cb1a065ed3378a99176b8210..86afc32218567b145b9f0d99a8bc62b4252b3141 100644
+index 0bae5d2f246663d32029fa8eca7cceb20de6fefc..ee060182274364228c7fb74729bc9d1d99d12e3c 100644
 --- a/packages/contracts/package.json
 +++ b/packages/contracts/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "@t3tools/contracts",
--  "version": "0.1.11",
-+  "version": "0.1.12-maki.2",
+-  "version": "0.1.12",
++  "version": "0.1.13-maki.1",
    "private": true,
    "files": [
      "dist"
 diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
-index 563479d00b8591c05ffbfd8ae71bc0aeb61ad843..44e461e3f90ce65c509f3a180ba0492b2dfd112b 100644
+index ded60ba899b37e849112706a394e761dba35a9f0..d1026d6864e6bbbfbf2ea5409c437579eba0f8bf 100644
 --- a/packages/contracts/src/orchestrationV2.ts
 +++ b/packages/contracts/src/orchestrationV2.ts
-@@ -265,6 +265,8 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
+@@ -266,6 +266,8 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
    promptCacheTtlMs: Schema.optional(PositiveInt),
    autoCompactThreshold: Schema.optional(PositiveInt),
    promptCacheExpiresAt: Schema.optional(Schema.String),
@@ -473,10 +593,10 @@ index 563479d00b8591c05ffbfd8ae71bc0aeb61ad843..44e461e3f90ce65c509f3a180ba0492b
  });
  export type OrchestrationV2ProviderTurnTokenUsage =
 diff --git a/packages/provider-pi/src/server/adapter.test.ts b/packages/provider-pi/src/server/adapter.test.ts
-index 5565f456677f5d7e65bc2e889cdef8c25e744446..4ab5b683c91d5106229a2b6d4f9ed6ec14cfa54d 100644
+index ccaf7e8c3b936a6239f03a78b18e7260e9b3e3ad..d3483ccd1b6826b9fc2e58f66eec98be31ed5fda 100644
 --- a/packages/provider-pi/src/server/adapter.test.ts
 +++ b/packages/provider-pi/src/server/adapter.test.ts
-@@ -4352,6 +4352,66 @@ describe("PiAdapterV2", () => {
+@@ -4380,6 +4380,66 @@ describe("PiAdapterV2", () => {
      }).pipe(Effect.scoped, Effect.provide(layerTest)),
    );
  
@@ -544,7 +664,7 @@ index 5565f456677f5d7e65bc2e889cdef8c25e744446..4ab5b683c91d5106229a2b6d4f9ed6ec
      "finishes a turn whose %s has a parentId cycle",
      (cycleIn) =>
 diff --git a/packages/provider-pi/src/server/adapter.ts b/packages/provider-pi/src/server/adapter.ts
-index 920acee2e20037befbb0e2a52327bbfad38b6fcb..b8f4e05518b5b7a5e2da196c7b9ebccc4e8a8176 100644
+index 7d117bcdfaa922c698a981ced23e158741f8073d..55dd4739835196a613c88247ceeedab766fc7448 100644
 --- a/packages/provider-pi/src/server/adapter.ts
 +++ b/packages/provider-pi/src/server/adapter.ts
 @@ -361,9 +361,13 @@ function compactionTitle(status: PiCompactionStatus): string {
@@ -586,7 +706,7 @@ index 920acee2e20037befbb0e2a52327bbfad38b6fcb..b8f4e05518b5b7a5e2da196c7b9ebccc
            }
            if (
              usedTokens === undefined ||
-@@ -2356,6 +2368,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
+@@ -2362,6 +2374,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
              if (turn !== null && role === "assistant") {
                turn.sawAgentActivity = true;
                turn.messageOrdinal += 1;
@@ -594,7 +714,7 @@ index 920acee2e20037befbb0e2a52327bbfad38b6fcb..b8f4e05518b5b7a5e2da196c7b9ebccc
              }
              const readSteer = role === "user" ? turn?.unreadSteers.shift() : undefined;
              if (turn !== null && readSteer !== undefined) {
-@@ -2375,6 +2388,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
+@@ -2381,6 +2394,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
              yield* reportLiveUsage(turn, event["usage"]);
              const delta = event["assistantMessageEvent"];
              const deltaType = recordString(delta, "type");
@@ -604,7 +724,7 @@ index 920acee2e20037befbb0e2a52327bbfad38b6fcb..b8f4e05518b5b7a5e2da196c7b9ebccc
              const contentIndex = recordNumber(delta, "contentIndex") ?? 0;
              if (deltaType === "text_start" || deltaType === "thinking_start") {
                // A provider that reconnects mid-block starts it again; its earlier text is abandoned.
-@@ -2412,6 +2428,26 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
+@@ -2418,6 +2434,26 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
              const message = event["message"];
              if (recordString(message, "role") !== "assistant") return;
              yield* completeOpenStreamItems(turn);
@@ -631,7 +751,7 @@ index 920acee2e20037befbb0e2a52327bbfad38b6fcb..b8f4e05518b5b7a5e2da196c7b9ebccc
              const reportedProvider = recordString(message, "provider");
              const reportedModelId = recordString(message, "model");
              if (reportedProvider && reportedModelId) {
-@@ -3542,6 +3578,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
+@@ -3586,6 +3622,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                latestCompactionAfterTokens: null,
                lastLiveUsedTokens: null,
                lastMessageUsage: undefined,
@@ -841,26 +961,3 @@ index 29267c634414deb32c9ab442b347104e8593530f..230bfb49c550b993927f1fbbbd772cb6
      ),
      Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
      Effect.orDie,
-diff --git a/packages/shared/src/usageLimits.ts b/packages/shared/src/usageLimits.ts
-index 77710a8d5852d6284404d9a7164292e44d5b0ca6..b40fe6d3cc697e4965bd4986b88e497792c24cf8 100644
---- a/packages/shared/src/usageLimits.ts
-+++ b/packages/shared/src/usageLimits.ts
-@@ -934,10 +934,16 @@ export function instanceHubs(
-   return endpoint === undefined ? [] : sources.filter((source) => source.origin === endpoint);
- }
- 
--// Antigravity meters Gemini Argon, Gemini Carbon, other Gemini, and Claude/GPT models apart.
-+// Antigravity meters Gemini Argon, Gemini Carbon, Gemini Neon, other Gemini, and Claude/GPT models apart.
- function antigravityQuotaFamily(id: string) {
-   if (!id.startsWith("gemini")) return "shared";
--  return id.includes("argon") ? "argon" : id.includes("carbon") ? "carbon" : "gemini";
-+  return id.includes("argon")
-+    ? "argon"
-+    : id.includes("carbon")
-+      ? "carbon"
-+      : id.includes("neon")
-+        ? "neon"
-+        : "gemini";
- }
- 
- /** Each Antigravity quota blocks only the models it meters. */
