@@ -22,6 +22,529 @@ index 033a4e5dd726ab0014d36030f366d45d4458da8e..85ebeff12ce437e154ebced5bff2f0be
    "license": "MIT",
    "repository": {
      "type": "git",
+diff --git a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+index ff8682ba1e97b928cd335a65ca6c881d5f96fc2d..d8568b4850983ff0b8c20e73b3630724c618ed16 100644
+--- a/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts
+@@ -27,6 +27,7 @@ import {
+ 
+ import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
+ import { pastedUrl } from "@t3tools/shared/oauthCallback";
++import { computeMessageOutputTokensPerSecond } from "@t3tools/shared/tokenSpeed";
+ import {
+   addClaudeLedgerUsage,
+   claudeLedgerDelta,
+@@ -5652,8 +5653,10 @@ interface ActiveClaudeTurnContext {
+   streamUsage: {
+     readonly messageId: string;
+     requestedAt?: DateTime.Utc;
++    firstDeltaAtMs?: number | null;
+     usage: ClaudeMessageUsage | null;
+   } | null;
++  lastOutputTokensPerSecond?: number;
+   compactionTokens: number | undefined;
+   readonly toolCalls: Map<string, ActiveClaudeToolCall>;
+   // A successful status can precede the boundary that supplies its token counts.
+@@ -7067,15 +7070,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
+                   usedTokens: usage,
+                   maxTokens,
+                   ...claudeAutoCompactThreshold(context.autoCompactWindow, maxTokens),
++                  ...(context.lastOutputTokensPerSecond === undefined
++                    ? {}
++                    : { outputTokensPerSecond: context.lastOutputTokensPerSecond }),
+                   updatedAt: DateTime.formatIso(now),
+                 }
+-              : claudeProviderTurnTokenUsage(
+-                  usage,
+-                  maxTokens,
+-                  DateTime.formatIso(now),
+-                  context.autoCompactWindow,
+-                  context.streamUsage?.requestedAt,
+-                );
++              : {
++                  ...claudeProviderTurnTokenUsage(
++                    usage,
++                    maxTokens,
++                    DateTime.formatIso(now),
++                    context.autoCompactWindow,
++                    context.streamUsage?.requestedAt,
++                  ),
++                  ...(context.lastOutputTokensPerSecond === undefined
++                    ? {}
++                    : { outputTokensPerSecond: context.lastOutputTokensPerSecond }),
++                };
+           if ("inputTokens" in tokenUsage) {
+             if (tokenUsage.inputTokens <= 0) return;
+             context.compactionTokens = undefined;
+@@ -11717,18 +11728,35 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
+           if (message.type === "stream_event" && !message.parent_tool_use_id) {
+             const event = message.event;
+             const reasoning = context.reasoning;
++            if (
++              event.type === "content_block_delta" &&
++              context.streamUsage !== null &&
++              context.streamUsage.firstDeltaAtMs == null
++            ) {
++              context.streamUsage.firstDeltaAtMs = DateTime.toEpochMillis(yield* DateTime.now);
++            }
+             if (event.type === "message_start") {
+               reasoning.messageId = event.message.id;
+               reasoning.streamBlocks.clear();
+               context.assistant.streamBlocks.clear();
+               const usage: ClaudeMessageUsage = event.message.usage ?? {};
+-              context.streamUsage = { messageId: event.message.id, usage };
++              context.streamUsage = { messageId: event.message.id, firstDeltaAtMs: null, usage };
+               yield* emitContextUsage(context, usage, true);
+             } else if (event.type === "message_delta") {
+               const usage: typeof event.usage | null | undefined = event.usage;
+               const stream = context.streamUsage;
+               if (stream?.usage && usage != null) {
+                 stream.usage = mergeClaudeStreamUsage(stream.usage, usage);
++                if (stream.firstDeltaAtMs != null) {
++                  const speed = computeMessageOutputTokensPerSecond(
++                    optionalClaudeUsageTokenCount(stream.usage.output_tokens),
++                    DateTime.toEpochMillis(yield* DateTime.now) - stream.firstDeltaAtMs,
++                  );
++                  stream.firstDeltaAtMs = null;
++                  if (speed !== undefined) {
++                    context.lastOutputTokensPerSecond = speed;
++                  }
++                }
+                 yield* emitContextUsage(context, stream.usage);
+               }
+             } else if (
+diff --git a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+index deda00171a80699df48ba8709676f290c40b2090..7fab93106289fd200675fc534501d8daaf20484a 100644
+--- a/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
++++ b/apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts
+@@ -3,6 +3,7 @@ import * as DocumentText from "../../provider/DocumentText.ts";
+ import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
+ import { revertCodexThread } from "../../provider/CodexThreadRevert.ts";
+ import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
++import { computeMessageOutputTokensPerSecond } from "@t3tools/shared/tokenSpeed";
+ import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
+ import {
+   mcpToolPresentation,
+@@ -301,6 +302,7 @@ export function canReuseCodexContextUsage(previous: ModelSelection, next: ModelS
+ export function codexProviderTurnTokenUsage(
+   tokenUsage: CodexSchema.V2ThreadTokenUsageUpdatedNotification["tokenUsage"],
+   updatedAt: string,
++  outputTokensPerSecond?: number,
+ ) {
+   return {
+     usedTokens: Math.max(0, tokenUsage.last.totalTokens),
+@@ -309,6 +311,7 @@ export function codexProviderTurnTokenUsage(
+     cachedInputTokens: Math.max(0, tokenUsage.last.cachedInputTokens),
+     outputTokens: Math.max(0, tokenUsage.last.outputTokens),
+     reasoningOutputTokens: Math.max(0, tokenUsage.last.reasoningOutputTokens),
++    ...(outputTokensPerSecond === undefined ? {} : { outputTokensPerSecond }),
+     updatedAt,
+   };
+ }
+@@ -1443,6 +1446,8 @@ interface ActiveCodexTurnContext {
+   capacityRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
+   closedCommandItemIds?: ReadonlySet<string>;
+   recoveredProviderRetries?: number;
++  firstDeltaAtMs?: number | null;
++  lastOutputTokensPerSecond?: number;
+   latestProviderFailure?: {
+     readonly nativeMessage: string;
+     readonly nativeCode: string | null;
+@@ -4275,7 +4280,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+         ) {
+           const context = yield* awaitActiveTurn(payload.turnId);
+           if (context === undefined || payload.delta.length === 0) return;
+-          yield* completeProviderRetry(context, yield* DateTime.now);
++          const now = yield* DateTime.now;
++          if (context.firstDeltaAtMs == null) {
++            context.firstDeltaAtMs = DateTime.toEpochMillis(now);
++          }
++          yield* completeProviderRetry(context, now);
+           const itemId = reasoningPartKey(payload.turnId, payload.itemId, stream, index);
+           // Reserve positions before delayed flushes so later tools stay after them.
+           yield* resolveItemOrdinal(context, itemId);
+@@ -5262,7 +5271,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+           Effect.gen(function* () {
+             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
+             if (context !== undefined) {
+-              yield* completeProviderRetry(context, yield* DateTime.now);
++              const now = yield* DateTime.now;
++              if (payload.delta.length > 0 && context.firstDeltaAtMs == null) {
++                context.firstDeltaAtMs = DateTime.toEpochMillis(now);
++              }
++              yield* completeProviderRetry(context, now);
+             }
+             yield* agentMessageDeltas.append({
+               turnId: payload.turnId,
+@@ -5305,7 +5318,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+             if (context === undefined) {
+               return;
+             }
+-            yield* completeProviderRetry(context, yield* DateTime.now);
++            const now = yield* DateTime.now;
++            if (payload.delta.length > 0 && context.firstDeltaAtMs == null) {
++              context.firstDeltaAtMs = DateTime.toEpochMillis(now);
++            }
++            yield* completeProviderRetry(context, now);
+             yield* planDeltas.append({
+               turnId: payload.turnId,
+               itemId: payload.itemId,
+@@ -5417,6 +5434,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+               return;
+             }
+             const now = yield* DateTime.now;
++            if (context.firstDeltaAtMs != null) {
++              const speed = computeMessageOutputTokensPerSecond(
++                Math.max(0, payload.tokenUsage.last.outputTokens),
++                DateTime.toEpochMillis(now) - context.firstDeltaAtMs,
++              );
++              context.firstDeltaAtMs = null;
++              if (speed !== undefined) {
++                context.lastOutputTokensPerSecond = speed;
++              }
++            }
+             yield* emitProviderEvent({
+               type: "provider_turn.updated",
+               driver: CODEX_PROVIDER,
+@@ -5438,6 +5465,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
+                 tokenUsage: codexProviderTurnTokenUsage(
+                   payload.tokenUsage,
+                   DateTime.formatIso(now),
++                  context.lastOutputTokensPerSecond,
+                 ),
+               },
+             });
+diff --git a/apps/server/src/orchestration-v2/ProjectionStore.ts b/apps/server/src/orchestration-v2/ProjectionStore.ts
+index e3902913cf6c719310865652a3033b22fd62a5a3..418b4dd5b4b4c4ed44fc72b486fd7bbb6175de7a 100644
+--- a/apps/server/src/orchestration-v2/ProjectionStore.ts
++++ b/apps/server/src/orchestration-v2/ProjectionStore.ts
+@@ -976,11 +976,16 @@ function upsertProviderTurn(
+   next: OrchestrationV2ProviderTurn,
+ ): Array<OrchestrationV2ProviderTurn> {
+   const current = turns.find((turn) => turn.id === next.id);
++  const tokenUsage = next.tokenUsage ?? current?.tokenUsage;
++  const outputTokensPerSecond =
++    next.outputTokensPerSecond ??
++    next.tokenUsage?.outputTokensPerSecond ??
++    current?.outputTokensPerSecond ??
++    current?.tokenUsage?.outputTokensPerSecond;
+   return upsertById(turns, {
+     ...next,
+-    ...((next.tokenUsage ?? current?.tokenUsage) === undefined
+-      ? {}
+-      : { tokenUsage: next.tokenUsage ?? current?.tokenUsage }),
++    ...(tokenUsage === undefined ? {} : { tokenUsage }),
++    ...(outputTokensPerSecond === undefined ? {} : { outputTokensPerSecond }),
+   });
+ }
+ 
+diff --git a/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts b/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
+index 67f7bf51554ffa034ee5ad34dacb6d483ff7df4e..0e1cb4396d3d9140e6e20006ddc9ea9f58dd1b04 100644
+--- a/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
++++ b/apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts
+@@ -2516,6 +2516,163 @@ layer("ProviderEventIngestorV2", (it) => {
+       ),
+     ),
+   );
++
++  it.effect(
++    "derives outputTokensPerSecond on terminal turns from generation spans and preserves exact adapter speed",
++    () =>
++      Effect.gen(function* () {
++        const now = yield* DateTime.now;
++        const eventSink = yield* EventSink.EventSinkV2;
++        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
++        const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
++        const idAllocator = yield* IdAllocator.IdAllocatorV2;
++        const rootEvent = yield* threadCreatedEvent(now);
++        if (rootEvent.type !== "thread.created") throw new Error("Expected thread fixture");
++        yield* eventSink.write({ events: [rootEvent] });
++
++        const providerSessionId = yield* idAllocator.allocate.providerSession({
++          providerInstanceId: modelSelection.instanceId,
++          threadId: rootEvent.threadId,
++        });
++        const providerThreadId = ProviderThreadId.make("provider-thread:speed");
++        const derivedTurnId = ProviderTurnId.make("provider-turn:speed-derived");
++        const exactTurnId = ProviderTurnId.make("provider-turn:speed-exact");
++        const nodeId = NodeId.make("node:speed");
++
++        const ingest = (event: ProviderEventIngestor.ProviderEventIngestInput["event"]) =>
++          ingestor.ingestNormalized({
++            providerSessionId,
++            providerInstanceId: modelSelection.instanceId,
++            threadId: rootEvent.threadId,
++            event,
++          });
++
++        // Turn 1: no live tokenUsage.outputTokensPerSecond; derived from reasoning + assistant spans excluding a 20s tool wait.
++        yield* ingest({
++          type: "turn_item.updated",
++          driver: CODEX_DRIVER,
++          turnItem: {
++            id: TurnItemId.make("item:speed-reasoning"),
++            threadId: rootEvent.threadId,
++            runId: null,
++            nodeId,
++            providerThreadId,
++            providerTurnId: derivedTurnId,
++            nativeItemRef: null,
++            parentItemId: null,
++            ordinal: 1,
++            type: "reasoning",
++            title: null,
++            status: "completed",
++            text: "thinking...",
++            streaming: false,
++            startedAt: DateTime.makeUnsafe("2026-11-30T14:00:00.000Z"),
++            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:01.000Z"),
++            updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:01.000Z"),
++          },
++        });
++        yield* ingest({
++          type: "turn_item.updated",
++          driver: CODEX_DRIVER,
++          turnItem: {
++            id: TurnItemId.make("item:speed-assistant"),
++            threadId: rootEvent.threadId,
++            runId: null,
++            nodeId,
++            providerThreadId,
++            providerTurnId: derivedTurnId,
++            nativeItemRef: null,
++            parentItemId: null,
++            ordinal: 2,
++            type: "assistant_message",
++            title: null,
++            status: "completed",
++            messageId: MessageId.make("msg:speed-assistant"),
++            text: "done",
++            streaming: false,
++            startedAt: DateTime.makeUnsafe("2026-11-30T14:00:21.000Z"),
++            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:22.000Z"),
++            updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:22.000Z"),
++          },
++        });
++        yield* ingest({
++          type: "provider_turn.updated",
++          driver: CODEX_DRIVER,
++          threadId: rootEvent.threadId,
++          providerTurn: {
++            id: derivedTurnId,
++            providerThreadId,
++            nodeId,
++            runAttemptId: null,
++            nativeTurnRef: null,
++            ordinal: 1,
++            status: "completed",
++            startedAt: DateTime.makeUnsafe("2026-11-30T13:59:55.000Z"),
++            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:22.000Z"),
++            turnTokenUsage: {
++              usageScope: "main_agent",
++              usageStatus: "complete",
++              hasSubagents: false,
++              inputTokens: 1000,
++              outputTokens: 400,
++            },
++          },
++        });
++
++        // Turn 2: adapter already reported exact speed on a running update; terminal update preserves it.
++        yield* ingest({
++          type: "provider_turn.updated",
++          driver: CODEX_DRIVER,
++          threadId: rootEvent.threadId,
++          providerTurn: {
++            id: exactTurnId,
++            providerThreadId,
++            nodeId,
++            runAttemptId: null,
++            nativeTurnRef: null,
++            ordinal: 2,
++            status: "running",
++            startedAt: now,
++            completedAt: null,
++            tokenUsage: {
++              usedTokens: 500,
++              outputTokens: 100,
++              outputTokensPerSecond: 91.5,
++              updatedAt: DateTime.formatIso(now),
++            },
++          },
++        });
++        yield* ingest({
++          type: "provider_turn.updated",
++          driver: CODEX_DRIVER,
++          threadId: rootEvent.threadId,
++          providerTurn: {
++            id: exactTurnId,
++            providerThreadId,
++            nodeId,
++            runAttemptId: null,
++            nativeTurnRef: null,
++            ordinal: 2,
++            status: "completed",
++            startedAt: now,
++            completedAt: now,
++            turnTokenUsage: {
++              usageScope: "main_agent",
++              usageStatus: "complete",
++              hasSubagents: false,
++              inputTokens: 400,
++              outputTokens: 100,
++            },
++          },
++        });
++
++        const projection = yield* projectionStore.getThreadProjection(rootEvent.threadId);
++        const derived = projection.providerTurns.find((turn) => turn.id === derivedTurnId);
++        const exact = projection.providerTurns.find((turn) => turn.id === exactTurnId);
++        assert.equal(derived?.outputTokensPerSecond, 200);
++        assert.equal(exact?.outputTokensPerSecond, 91.5);
++      }),
++  );
+ });
+ 
+ const ingestCompletedProviderTurn = (
+diff --git a/apps/server/src/orchestration-v2/ProviderEventIngestor.ts b/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
+index 02057de1cae6d2973474dee9ace69b84319d0f2e..d5064c37b277eb8eb726eec3d69d754712c21280 100644
+--- a/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
++++ b/apps/server/src/orchestration-v2/ProviderEventIngestor.ts
+@@ -17,6 +17,7 @@ import {
+   RunId,
+   type RuntimeRequestId,
+   ThreadId,
++  type TurnItemId,
+ } from "@t3tools/contracts";
+ import * as Context from "effect/Context";
+ import * as DateTime from "effect/DateTime";
+@@ -27,6 +28,10 @@ import * as SqlError from "effect/sql/SqlError";
+ 
+ import { AgentScope } from "@t3tools/shared/AgentScope";
+ import { modelSelectionsEqual } from "@t3tools/shared/model";
++import {
++  computeTurnOutputTokensPerSecond,
++  type TokenGenerationSpan,
++} from "@t3tools/shared/tokenSpeed";
+ import {
+   ProviderTurnAnalytics,
+   type ProviderTurnAnalyticsContext,
+@@ -464,6 +469,11 @@ export const layer: Layer.Layer<
+       return events;
+     });
+ 
++    // Active generation spans (reasoning + assistant messages) per turn so any provider that
++    // reports turnTokenUsage.outputTokens gets decode speed excluding prompt reads and tool waits.
++    const turnGenerationSpans = new Map<ProviderTurnId, Map<TurnItemId, TokenGenerationSpan>>();
++    const turnExactSpeed = new Map<ProviderTurnId, number>();
++
+     const normalize: ProviderEventIngestorV2Shape["normalize"] =
+       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
+       Effect.fnUntraced(
+@@ -553,14 +563,41 @@ export const layer: Layer.Layer<
+                     })),
+                   ];
+             }
+-            case "provider_turn.updated":
++            case "provider_turn.updated": {
++              const rawTurn = input.event.providerTurn;
++              const directSpeed =
++                rawTurn.outputTokensPerSecond ?? rawTurn.tokenUsage?.outputTokensPerSecond;
++              if (directSpeed !== undefined && Number.isFinite(directSpeed) && directSpeed > 0) {
++                turnExactSpeed.set(rawTurn.id, directSpeed);
++              }
++              const isTerminal = ["completed", "interrupted", "failed", "cancelled"].includes(
++                rawTurn.status,
++              );
++              let providerTurn = rawTurn;
++              if (isTerminal) {
++                const spans = turnGenerationSpans.get(rawTurn.id);
++                const exactSpeed = directSpeed ?? turnExactSpeed.get(rawTurn.id);
++                turnGenerationSpans.delete(rawTurn.id);
++                turnExactSpeed.delete(rawTurn.id);
++                const resolvedSpeed =
++                  exactSpeed ??
++                  (spans === undefined
++                    ? undefined
++                    : computeTurnOutputTokensPerSecond(
++                        rawTurn.turnTokenUsage?.outputTokens,
++                        spans.values(),
++                      ));
++                if (resolvedSpeed !== undefined && rawTurn.outputTokensPerSecond === undefined) {
++                  providerTurn = { ...rawTurn, outputTokensPerSecond: resolvedSpeed };
++                }
++              } else if (directSpeed !== undefined && rawTurn.outputTokensPerSecond === undefined) {
++                providerTurn = { ...rawTurn, outputTokensPerSecond: directSpeed };
++              }
+               return [
+-                ...(["completed", "interrupted", "failed", "cancelled"].includes(
+-                  input.event.providerTurn.status,
+-                )
++                ...(isTerminal
+                   ? yield* dismissNativeUserInputs(
+                       input,
+-                      input.event.providerTurn.id,
++                      providerTurn.id,
+                       input.event.threadId,
+                       input.event.retainedRuntimeRequestIds,
+                     )
+@@ -568,10 +605,11 @@ export const layer: Layer.Layer<
+                 yield* makeDomainEvent(input, {
+                   type: "provider-turn.updated",
+                   ...(input.event.threadId === undefined ? {} : { threadId: input.event.threadId }),
+-                  payload: input.event.providerTurn,
+-                  nodeId: input.event.providerTurn.nodeId,
++                  payload: providerTurn,
++                  nodeId: providerTurn.nodeId,
+                 }),
+               ];
++            }
+             case "node.updated":
+               // Adapters send an unchanged node again with each text delta. Compare with the
+               // stored node, not the last one sent, because the server also writes nodes.
+@@ -605,18 +643,35 @@ export const layer: Layer.Layer<
+                   nodeId: input.event.message.nodeId,
+                 }),
+               ];
+-            case "turn_item.updated":
++            case "turn_item.updated": {
++              const turnItem = input.event.turnItem;
++              if (
++                (turnItem.type === "assistant_message" || turnItem.type === "reasoning") &&
++                turnItem.providerTurnId !== null
++              ) {
++                const startMs = DateTime.toEpochMillis(turnItem.startedAt ?? turnItem.updatedAt);
++                const endMs = DateTime.toEpochMillis(turnItem.completedAt ?? turnItem.updatedAt);
++                let spans = turnGenerationSpans.get(turnItem.providerTurnId);
++                if (spans === undefined) {
++                  spans = new Map();
++                  turnGenerationSpans.set(turnItem.providerTurnId, spans);
++                }
++                const previous = spans.get(turnItem.id);
++                spans.set(turnItem.id, {
++                  startMs: previous === undefined ? startMs : Math.min(previous.startMs, startMs),
++                  endMs: previous === undefined ? endMs : Math.max(previous.endMs, endMs),
++                });
++              }
+               return [
+                 yield* makeDomainEvent(input, {
+                   type: "turn-item.updated",
+-                  threadId: input.event.turnItem.threadId,
+-                  payload: boundFileChangeForStorage(
+-                    stripUnservedToolOutputImageBytes(input.event.turnItem),
+-                  ),
+-                  runId: input.event.turnItem.runId,
+-                  nodeId: input.event.turnItem.nodeId,
++                  threadId: turnItem.threadId,
++                  payload: boundFileChangeForStorage(stripUnservedToolOutputImageBytes(turnItem)),
++                  runId: turnItem.runId,
++                  nodeId: turnItem.nodeId,
+                 }),
+               ];
++            }
+             case "runtime_request.updated":
+               return [
+                 yield* makeDomainEvent(input, {
 diff --git a/apps/server/src/provider/antigravityAuthSupport.test.ts b/apps/server/src/provider/antigravityAuthSupport.test.ts
 index c48f5675c6975f3644df1cbb86a5716058d749a8..1388d1a8b51dcac5927ab5803d641bed5bd76da1 100644
 --- a/apps/server/src/provider/antigravityAuthSupport.test.ts
@@ -306,6 +829,48 @@ index bf5b76f0dd1b7a4dd698ea943eaa0cc0520c2b82..6c4d60f6796cc1f19f3077a21dc84f33
  export const APP_STAGE_LABEL =
    injectedDesktopAppBranding?.stageLabel ??
    resolveWebAppStageLabel({
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index bca4f3563d60ce8306db10cd48925e892fee5bed..d84a6c1fd5b397cf10204d22ed0ea62ff31e9435 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -369,7 +369,9 @@ import { resolveThreadSyncPhase } from "../threadSync";
+ import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
+ import {
+   deriveLatestContextWindowSnapshot,
++  deriveProviderTurnTokenSpeeds,
+   hasDismissedResumeCompaction,
++  latestProviderTurnTokenSpeed,
+   latestProviderTurnTokenUsage,
+   shouldOfferResumeCompaction,
+ } from "@t3tools/client-runtime/state/context-window";
+@@ -1599,10 +1601,19 @@ export default function ChatView(props: ChatViewProps) {
+     isCompacting,
+     runlessWorkStartedAt,
+   });
++  const turnTokenSpeeds = deriveProviderTurnTokenSpeeds(
++    serverProjection?.providerTurns ?? [],
++    serverVisibleTurnItems ?? [],
++  );
+   const activeContextWindow = deriveLatestContextWindowSnapshot(
+     serverVisibleTurnItems ?? [],
+     activeThreadLiveTokenUsage,
+     activeProviderThread,
++    latestProviderTurnTokenSpeed(
++      serverProjection?.providerTurns ?? [],
++      turnTokenSpeeds,
++      activeProviderThread,
++    ),
+   );
+   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(serverProjection);
+   const activeWorkStartedAt =
+@@ -3714,6 +3725,7 @@ export default function ChatView(props: ChatViewProps) {
+                   footer={timelineFooter}
+                   listRef={legendListRef}
+                   runs={serverProjection?.runs ?? []}
++                  turnTokenSpeeds={turnTokenSpeeds}
+                   latestRun={activeActivityRun}
+                   usageLimitRunId={usageLimitRunId}
+                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
 diff --git a/apps/web/src/components/chat/McpAppFrame.browser.test.tsx b/apps/web/src/components/chat/McpAppFrame.browser.test.tsx
 index 5d1dc6a2611d74c9177864979017998e65d59af9..11cfe90791599b4b7f4c18d1d832d830d32d13bb 100644
 --- a/apps/web/src/components/chat/McpAppFrame.browser.test.tsx
@@ -319,6 +884,50 @@ index 5d1dc6a2611d74c9177864979017998e65d59af9..11cfe90791599b4b7f4c18d1d832d830
          ),
        )
        .toBeInTheDocument();
+diff --git a/apps/web/src/components/chat/MessagesTimeline.tsx b/apps/web/src/components/chat/MessagesTimeline.tsx
+index 07e42d0a6542e480a996fcc21b277ea871c1f356..ba4133a056557f461f0c028550bfe3c641cc6a71 100644
+--- a/apps/web/src/components/chat/MessagesTimeline.tsx
++++ b/apps/web/src/components/chat/MessagesTimeline.tsx
+@@ -18,6 +18,7 @@ import {
+   type EnvironmentId,
+   type MessageId,
+   type OrchestrationV2TurnItem,
++  type ProviderTurnId,
+   type RunAttemptId,
+   type ServerProviderSkill,
+   type RunId,
+@@ -217,6 +218,7 @@ const TIMELINE_MAINTAIN_SCROLL_AT_END = {
+   },
+ } as const satisfies MaintainScrollAtEndOptions;
+ const EMPTY_RUN_IDS: ReadonlySet<RunId> = new Set();
++const EMPTY_TURN_TOKEN_SPEEDS: ReadonlyMap<ProviderTurnId, number> = new Map();
+ const EMPTY_TIMELINE_ENTRIES: ReadonlyArray<TimelineEntry> = [];
+ const TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH = {
+   ...TIMELINE_MAINTAIN_SCROLL_AT_END,
+@@ -326,6 +328,7 @@ interface MessagesTimelineProps {
+   workspaceRoot: string | undefined;
+   skills?: ReadonlyArray<ServerProviderSkill>;
+   runs: ReadonlyArray<HandoffTimelineRun>;
++  turnTokenSpeeds?: ReadonlyMap<ProviderTurnId, number>;
+   anchorMessageId: MessageId | null;
+   onAnchorReady: (messageId: MessageId, anchorIndex: number) => void;
+   onAnchorSizeChanged: (messageId: MessageId, size: number) => void;
+@@ -429,6 +432,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
+   workspaceRoot,
+   skills = EMPTY_TIMELINE_SKILLS,
+   runs: runsProp,
++  turnTokenSpeeds = EMPTY_TURN_TOKEN_SPEEDS,
+   anchorMessageId,
+   onAnchorReady,
+   onAnchorSizeChanged,
+@@ -1144,6 +1148,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
+     workspaceRoot,
+     skills,
+     runs,
++    turnTokenSpeeds,
+     activeThreadEnvironmentId,
+     onRevertToTurnCount,
+     onRunShellCommand,
 diff --git a/apps/web/src/components/chat/ThreadDetailsUsage.tsx b/apps/web/src/components/chat/ThreadDetailsUsage.tsx
 index 3eac602eb5dec540ba98655d9cc0b509f84557eb..0b47de6fd5318eef285ab0083f1c117b8ba10139 100644
 --- a/apps/web/src/components/chat/ThreadDetailsUsage.tsx
@@ -359,6 +968,131 @@ index 3eac602eb5dec540ba98655d9cc0b509f84557eb..0b47de6fd5318eef285ab0083f1c117b
        </div>
      </ThreadDetailsSection>
    );
+diff --git a/apps/web/src/components/chat/TimelineAssistantRows.tsx b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+index cf3796d786b78d5d76ca03a3a9ef88b060842900..61ca2257027d6973b665a8dc4a135ec85956661a 100644
+--- a/apps/web/src/components/chat/TimelineAssistantRows.tsx
++++ b/apps/web/src/components/chat/TimelineAssistantRows.tsx
+@@ -2,7 +2,7 @@ import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsi
+ import { MessageId, type TurnItemId } from "@t3tools/contracts";
+ import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
+ import { agentWorkingDirectories } from "@t3tools/client-runtime/workspace-basename-lookup";
+-import { T, useGT, useMessages } from "gt-react";
++import { T, useGT, useLocale, useMessages } from "gt-react";
+ import { use, useState } from "react";
+ import { type ChatMessage } from "../../types";
+ import ChatMarkdown from "../ChatMarkdown";
+@@ -209,40 +209,63 @@ function AssistantMessageMeta({
+   alwaysVisible?: boolean;
+ }) {
+   const ctx = use(TimelineRowCtx);
++  const gt = useGT();
++  const locale = useLocale();
+   const m = useMessages();
++  const providerTurnId = projectedItem?.item.providerTurnId ?? null;
++  const rawSpeed = providerTurnId ? ctx.turnTokenSpeeds?.get(providerTurnId) : undefined;
++  const speed =
++    !message.streaming && rawSpeed !== undefined && rawSpeed > 0
++      ? Math.round(rawSpeed).toLocaleString(locale)
++      : null;
+ 
+   return (
+-    <div
+-      className={cn(
+-        "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
+-        alwaysVisible
+-          ? "opacity-100"
+-          : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
+-        className,
+-      )}
+-    >
+-      {projectedItem && projectedItem.item.status !== "completed" ? (
+-        <AssistantStatusBadge status={projectedItem.item.status} />
+-      ) : null}
+-      <AssistantCopyButton
+-        message={message}
+-        showCopyButton={showCopyButton}
+-        streaming={copyStreaming}
+-      />
+-      {projectedItem?.item.type === "assistant_message" ? (
+-        <AssistantForkButton projectedItem={projectedItem} />
+-      ) : null}
+-      {!message.streaming && projectedItem ? (
+-        <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
+-      ) : null}
+-      {!message.streaming && (
++    <div className={cn("flex items-center gap-2 text-xs tabular-nums", className)}>
++      {speed !== null ? (
+         <SharedTooltipTrigger
+-          render={<p className="text-muted-foreground text-xs tabular-nums" />}
+-          label={formatChatTimestampTooltip(message.updatedAt, ctx.timestampFormat, m)}
++          render={<span className="text-muted-foreground/80 font-mono text-2xs tabular-nums" />}
++          label={gt("Speed: {speed} tokens per second", { speed })}
+         >
+-          {formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat, undefined, undefined, m)}
++          {gt("{speed} tok/s", { speed })}
+         </SharedTooltipTrigger>
+-      )}
++      ) : null}
++      <div
++        className={cn(
++          "flex items-center gap-2 transition-opacity duration-200",
++          alwaysVisible
++            ? "opacity-100"
++            : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
++        )}
++      >
++        {projectedItem && projectedItem.item.status !== "completed" ? (
++          <AssistantStatusBadge status={projectedItem.item.status} />
++        ) : null}
++        <AssistantCopyButton
++          message={message}
++          showCopyButton={showCopyButton}
++          streaming={copyStreaming}
++        />
++        {projectedItem?.item.type === "assistant_message" ? (
++          <AssistantForkButton projectedItem={projectedItem} />
++        ) : null}
++        {!message.streaming && projectedItem ? (
++          <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
++        ) : null}
++        {!message.streaming && (
++          <SharedTooltipTrigger
++            render={<p className="text-muted-foreground text-xs tabular-nums" />}
++            label={formatChatTimestampTooltip(message.updatedAt, ctx.timestampFormat, m)}
++          >
++            {formatDayAwareTimestamp(
++              message.updatedAt,
++              ctx.timestampFormat,
++              undefined,
++              undefined,
++              m,
++            )}
++          </SharedTooltipTrigger>
++        )}
++      </div>
+     </div>
+   );
+ }
+diff --git a/apps/web/src/components/chat/timelineRowContext.ts b/apps/web/src/components/chat/timelineRowContext.ts
+index a7e41217d82d512a418831faf21508a2e3b0b980..1bf1b6603f53ce2e7d48e8dadc8890d81c176b70 100644
+--- a/apps/web/src/components/chat/timelineRowContext.ts
++++ b/apps/web/src/components/chat/timelineRowContext.ts
+@@ -11,6 +11,7 @@ import {
+   type EnvironmentId,
+   type MessageId,
+   type OrchestrationV2TurnItem,
++  type ProviderTurnId,
+   type RunAttemptId,
+   type ScopedThreadRef,
+   type ServerProviderSkill,
+@@ -65,6 +66,7 @@ export interface TimelineRowSharedState {
+   workspaceRoot: string | undefined;
+   skills: ReadonlyArray<ServerProviderSkill>;
+   runs: ReadonlyArray<HandoffTimelineRun>;
++  turnTokenSpeeds?: ReadonlyMap<ProviderTurnId, number>;
+   activeThreadEnvironmentId: EnvironmentId;
+   onRevertToTurnCount: (targetTurnCount: number, messageId: MessageId) => void;
+   onUseArtifactTemplate: (template: CodexArtifactTemplate) => void;
 diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
 index 637921f1f91003578bf0bc5acf1a89ea113227b8..a6abfd59fef80f45cb14bb3e8719f6433b21f370 100644
 --- a/apps/web/src/components/sidebar/SidebarChrome.tsx
@@ -612,11 +1346,145 @@ index 0227860d82937204fa2dd10a099a3429827bf9d6..13aa4af72445842073379af3ab870d1f
  - **Server / CLI**: Set `T3CODE_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1` before starting (`DO_NOT_TRACK=1` takes precedence). CI environments (`CI`, `GITHUB_ACTIONS`, `GITLAB_CI`, `JENKINS_URL`) disable telemetry by default unless `T3CODE_TELEMETRY_ENABLED=true`.
  - **Desktop app**: Export `T3CODE_TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1` in your shell profile (macOS/Linux) or user environment variables (Windows) and restart.
  - **Managed policy**: Administrators can set `"telemetry": false` in [managed policy](./managed-policy.md#other-capabilities) for servers and desktop apps.
+diff --git a/packages/client-runtime/src/state/contextWindow.test.ts b/packages/client-runtime/src/state/contextWindow.test.ts
+index 994d3d62a20652c4cb847d02fdc8be1e2d1d189b..551253d4cd76b9162629b7bca5b1c6dfc8f1da70 100644
+--- a/packages/client-runtime/src/state/contextWindow.test.ts
++++ b/packages/client-runtime/src/state/contextWindow.test.ts
+@@ -3,6 +3,7 @@ import {
+   ProviderDriverKind,
+   ProviderInstanceId,
+   ProviderThreadId,
++  ProviderTurnId,
+   RunId,
+   type ServerProvider,
+   type ServerSettings,
+@@ -14,7 +15,12 @@ import {
+ import * as DateTime from "effect/DateTime";
+ import { describe, expect, it } from "vite-plus/test";
+ 
+-import { compactBeforeSendTokens } from "./contextWindow.ts";
++import {
++  compactBeforeSendTokens,
++  deriveLatestContextWindowSnapshot,
++  deriveProviderTurnTokenSpeeds,
++  latestProviderTurnTokenSpeed,
++} from "./contextWindow.ts";
+ import type { ThreadStructure } from "./models.ts";
+ import { v2Projection } from "./orchestrationV2TestFixtures.ts";
+ 
+@@ -262,3 +268,88 @@ describe("compactBeforeSendTokens", () => {
+     );
+   });
+ });
++
++describe("deriveProviderTurnTokenSpeeds", () => {
++  it("prefers recorded outputTokensPerSecond and falls back to turnTokenUsage over generation spans", () => {
++    const recordedTurn = ProviderTurnId.make("turn-recorded");
++    const derivedTurn = ProviderTurnId.make("turn-derived");
++    const providerThreadId = ProviderThreadId.make("provider-thread-1");
++
++    const speeds = deriveProviderTurnTokenSpeeds(
++      [
++        {
++          id: recordedTurn,
++          outputTokensPerSecond: 84.2,
++          tokenUsage: undefined,
++          turnTokenUsage: undefined,
++        },
++        {
++          id: derivedTurn,
++          outputTokensPerSecond: undefined,
++          tokenUsage: undefined,
++          turnTokenUsage: {
++            usageScope: "main_agent",
++            usageStatus: "complete",
++            hasSubagents: false,
++            inputTokens: 1000,
++            outputTokens: 400,
++          },
++        },
++      ],
++      [
++        {
++          item: {
++            type: "reasoning",
++            providerTurnId: derivedTurn,
++            startedAt: DateTime.makeUnsafe("2026-11-30T14:00:00.000Z"),
++            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:01.000Z"),
++            updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:01.000Z"),
++          },
++        },
++        {
++          item: {
++            type: "command_execution",
++            providerTurnId: derivedTurn,
++            startedAt: DateTime.makeUnsafe("2026-11-30T14:00:01.000Z"),
++            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:31.000Z"),
++            updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:31.000Z"),
++          },
++        },
++        {
++          item: {
++            type: "assistant_message",
++            providerTurnId: derivedTurn,
++            startedAt: DateTime.makeUnsafe("2026-11-30T14:00:31.000Z"),
++            completedAt: DateTime.makeUnsafe("2026-11-30T14:00:32.000Z"),
++            updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:32.000Z"),
++          },
++        },
++      ],
++    );
++
++    expect(speeds.get(recordedTurn)).toBe(84.2);
++    expect(speeds.get(derivedTurn)).toBe(200);
++    expect(
++      latestProviderTurnTokenSpeed(
++        [
++          { id: recordedTurn, providerThreadId, ordinal: 1 },
++          { id: derivedTurn, providerThreadId, ordinal: 2 },
++        ],
++        speeds,
++        { id: providerThreadId },
++      ),
++    ).toBe(200);
++
++    const snapshot = deriveLatestContextWindowSnapshot(
++      [],
++      null,
++      {
++        id: providerThreadId,
++        contextUsage: { usedTokens: 5000, maxTokens: 100_000 },
++        updatedAt: DateTime.makeUnsafe("2026-11-30T14:00:32.000Z"),
++      },
++      200,
++    );
++    expect(snapshot?.outputTokensPerSecond).toBe(200);
++  });
++});
 diff --git a/packages/client-runtime/src/state/contextWindow.ts b/packages/client-runtime/src/state/contextWindow.ts
-index 37374b79b1b04424085590207094af05565e11d8..d2ef1373f498a83d36e6839e22f5be89a904b312 100644
+index 37374b79b1b04424085590207094af05565e11d8..3022ce115b6b85289b700ad43328c3209de08cc4 100644
 --- a/packages/client-runtime/src/state/contextWindow.ts
 +++ b/packages/client-runtime/src/state/contextWindow.ts
-@@ -39,6 +39,8 @@ export type ContextWindowSnapshot = NullableContextWindowUsage & {
+@@ -4,6 +4,7 @@ import {
+   type OrchestrationV2ProviderTurn,
+   type OrchestrationV2ProviderTurnTokenUsage,
+   type OrchestrationV2ProviderThread,
++  type ProviderTurnId,
+   type ServerProvider,
+   type ServerSettings,
+   type ThreadTokenUsageSnapshot,
+@@ -13,6 +14,10 @@ import {
+   COMPACTION_SUGGESTION_MIN_TOKENS,
+   isClaudeResumeCompactionQuestion,
+ } from "@t3tools/shared/claudeCompaction";
++import {
++  computeTurnOutputTokensPerSecond,
++  type TokenGenerationSpan,
++} from "@t3tools/shared/tokenSpeed";
+ import * as DateTime from "effect/DateTime";
+ 
+ import { resolvePendingHandoff } from "../handoff.ts";
+@@ -39,6 +44,8 @@ export type ContextWindowSnapshot = NullableContextWindowUsage & {
    readonly remainingTokens: number | null;
    readonly usedPercentage: number | null;
    readonly remainingPercentage: number | null;
@@ -625,14 +1493,159 @@ index 37374b79b1b04424085590207094af05565e11d8..d2ef1373f498a83d36e6839e22f5be89
    readonly updatedAt: string;
  };
  
-@@ -184,6 +186,7 @@ export function deriveLatestContextWindowSnapshot(
+@@ -124,12 +131,98 @@ function compactionSnapshot(
+   };
+ }
+ 
++/**
++ * Decode speed (tok/s) per provider turn. Prefers the server-recorded value and falls back to
++ * `turnTokenUsage.outputTokens` over active reasoning/assistant generation spans for turns saved
++ * before speed tracking existed.
++ */
++export function deriveProviderTurnTokenSpeeds(
++  turns: ReadonlyArray<
++    Pick<
++      OrchestrationV2ProviderTurn,
++      "id" | "outputTokensPerSecond" | "tokenUsage" | "turnTokenUsage"
++    >
++  >,
++  entries: ReadonlyArray<{
++    readonly item: {
++      readonly type: ThreadStructureTurnItem["type"];
++      readonly providerTurnId: ProviderTurnId | null;
++      readonly startedAt?: DateTime.Utc | null;
++      readonly completedAt?: DateTime.Utc | null;
++      readonly updatedAt?: DateTime.Utc | null;
++    };
++  }>,
++): ReadonlyMap<ProviderTurnId, number> {
++  const speeds = new Map<ProviderTurnId, number>();
++  let spansByTurn: Map<ProviderTurnId, Array<TokenGenerationSpan>> | null = null;
++  for (const turn of turns) {
++    const recorded = turn.outputTokensPerSecond ?? turn.tokenUsage?.outputTokensPerSecond;
++    if (recorded !== undefined && Number.isFinite(recorded) && recorded > 0) {
++      speeds.set(turn.id, recorded);
++      continue;
++    }
++    const outputTokens = turn.turnTokenUsage?.outputTokens;
++    if (outputTokens === undefined) continue;
++    if (spansByTurn === null) {
++      spansByTurn = new Map();
++      for (const { item } of entries) {
++        if (
++          (item.type !== "assistant_message" && item.type !== "reasoning") ||
++          item.providerTurnId === null
++        ) {
++          continue;
++        }
++        const start = item.startedAt ?? item.updatedAt;
++        const end = item.completedAt ?? item.updatedAt;
++        if (start == null || end == null) continue;
++        const startMs = DateTime.toEpochMillis(start);
++        const endMs = DateTime.toEpochMillis(end);
++        if (endMs <= startMs) continue;
++        let list = spansByTurn.get(item.providerTurnId);
++        if (list === undefined) {
++          list = [];
++          spansByTurn.set(item.providerTurnId, list);
++        }
++        list.push({ startMs, endMs });
++      }
++    }
++    const spans = spansByTurn.get(turn.id);
++    if (spans === undefined) continue;
++    const derived = computeTurnOutputTokensPerSecond(outputTokens, spans);
++    if (derived !== undefined) {
++      speeds.set(turn.id, derived);
++    }
++  }
++  return speeds;
++}
++
++/** Latest measured decode speed (tok/s) for the active provider thread, if any. */
++export function latestProviderTurnTokenSpeed(
++  turns: ReadonlyArray<Pick<OrchestrationV2ProviderTurn, "id" | "providerThreadId" | "ordinal">>,
++  speeds: ReadonlyMap<ProviderTurnId, number>,
++  providerThread?: Pick<OrchestrationV2ProviderThread, "id"> | null,
++): number | null {
++  let latestOrdinal = -1;
++  let latestSpeed: number | null = null;
++  for (const turn of turns) {
++    if (providerThread != null && turn.providerThreadId !== providerThread.id) continue;
++    const speed = speeds.get(turn.id);
++    if (speed === undefined) continue;
++    if (turn.ordinal >= latestOrdinal) {
++      latestOrdinal = turn.ordinal;
++      latestSpeed = speed;
++    }
++  }
++  return latestSpeed;
++}
++
+ export function deriveLatestContextWindowSnapshot(
+   entries: ReadonlyArray<{
+     readonly item: ThreadStructureTurnItem;
+   }>,
+   liveUsage?: OrchestrationV2ProviderTurnTokenUsage | null,
+   providerThread?: Pick<OrchestrationV2ProviderThread, "id" | "contextUsage" | "updatedAt"> | null,
++  latestOutputTokensPerSecond?: number | null,
+ ): ContextWindowSnapshot | null {
+   const latestCompletedCompaction = entries.findLast(
+     (entry): entry is { readonly item: CompactionItem } =>
+@@ -184,6 +277,7 @@ export function deriveLatestContextWindowSnapshot(
        compactsAutomatically: true,
        autoCompactThreshold: liveUsage.autoCompactThreshold ?? null,
        cost: null,
-+      outputTokensPerSecond: liveUsage.outputTokensPerSecond ?? null,
++      outputTokensPerSecond: liveUsage.outputTokensPerSecond ?? latestOutputTokensPerSecond ?? null,
        updatedAt: liveUsage.updatedAt,
      };
    }
+@@ -219,6 +313,7 @@ export function deriveLatestContextWindowSnapshot(
+       compactsAutomatically: providerUsage.compactsAutomatically ?? null,
+       cost: providerUsage.cost ?? null,
+       autoCompactThreshold: providerUsage.autoCompactThreshold ?? null,
++      outputTokensPerSecond: latestOutputTokensPerSecond ?? null,
+       updatedAt: DateTime.formatIso(providerUsageUpdatedAt),
+     };
+   }
+diff --git a/packages/client-runtime/src/state/orchestrationV2Projection.ts b/packages/client-runtime/src/state/orchestrationV2Projection.ts
+index d936fa7726df250750869576ad1a18dc1dc74bd7..a365e83d65195bcf3f3f47d8bc51a3af2134974e 100644
+--- a/packages/client-runtime/src/state/orchestrationV2Projection.ts
++++ b/packages/client-runtime/src/state/orchestrationV2Projection.ts
+@@ -407,22 +407,23 @@ export function applyOrchestrationV2ProjectionEvent(
+             : base.thread,
+         providerThreads: upsertEntity(base.providerThreads, event.payload),
+       };
+-    case "provider-turn.updated":
++    case "provider-turn.updated": {
++      const current = base.providerTurns.find((turn) => turn.id === event.payload.id);
++      const tokenUsage = event.payload.tokenUsage ?? current?.tokenUsage;
++      const outputTokensPerSecond =
++        event.payload.outputTokensPerSecond ??
++        event.payload.tokenUsage?.outputTokensPerSecond ??
++        current?.outputTokensPerSecond ??
++        current?.tokenUsage?.outputTokensPerSecond;
+       return {
+         ...base,
+         providerTurns: upsertEntity(base.providerTurns, {
+           ...event.payload,
+-          ...((event.payload.tokenUsage ??
+-            base.providerTurns.find((turn) => turn.id === event.payload.id)?.tokenUsage) ===
+-          undefined
+-            ? {}
+-            : {
+-                tokenUsage:
+-                  event.payload.tokenUsage ??
+-                  base.providerTurns.find((turn) => turn.id === event.payload.id)?.tokenUsage,
+-              }),
++          ...(tokenUsage === undefined ? {} : { tokenUsage }),
++          ...(outputTokensPerSecond === undefined ? {} : { outputTokensPerSecond }),
+         }),
+       };
++    }
+     case "runtime-request.updated":
+       return { ...base, runtimeRequests: upsertEntity(base.runtimeRequests, event.payload) };
+     case "message.updated":
 diff --git a/packages/contracts/package.json b/packages/contracts/package.json
 index 0bae5d2f246663d32029fa8eca7cceb20de6fefc..3df29158f00d6919dba88dc75369cdec9e6666f5 100644
 --- a/packages/contracts/package.json
@@ -646,7 +1659,7 @@ index 0bae5d2f246663d32029fa8eca7cceb20de6fefc..3df29158f00d6919dba88dc75369cdec
    "files": [
      "dist"
 diff --git a/packages/contracts/src/orchestrationV2.ts b/packages/contracts/src/orchestrationV2.ts
-index ded60ba899b37e849112706a394e761dba35a9f0..d1026d6864e6bbbfbf2ea5409c437579eba0f8bf 100644
+index ded60ba899b37e849112706a394e761dba35a9f0..5e7f4c8a36e9b5dda70eb5194612a049974ada20 100644
 --- a/packages/contracts/src/orchestrationV2.ts
 +++ b/packages/contracts/src/orchestrationV2.ts
 @@ -266,6 +266,8 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
@@ -658,6 +1671,15 @@ index ded60ba899b37e849112706a394e761dba35a9f0..d1026d6864e6bbbfbf2ea5409c437579
    updatedAt: Schema.String,
  });
  export type OrchestrationV2ProviderTurnTokenUsage =
+@@ -1376,6 +1378,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
+   completedAt: Schema.NullOr(Schema.DateTimeUtc),
+   tokenUsage: Schema.optional(OrchestrationV2ProviderTurnTokenUsage),
+   turnTokenUsage: Schema.optional(TurnTokenUsage),
++  /** Decode speed of the model's replies in this turn (tok/s), when measured. */
++  outputTokensPerSecond: Schema.optional(Schema.Number.check(Schema.isFinite())),
+   /** The model the provider reported running this turn's root agent, which can differ from the requested one. */
+   model: Schema.optional(TrimmedNonEmptyString),
+   /** True when the provider dropped this turn's request before persisting it to native history. */
 diff --git a/packages/provider-pi/src/server/adapter.test.ts b/packages/provider-pi/src/server/adapter.test.ts
 index ccaf7e8c3b936a6239f03a78b18e7260e9b3e3ad..d3483ccd1b6826b9fc2e58f66eec98be31ed5fda 100644
 --- a/packages/provider-pi/src/server/adapter.test.ts
@@ -919,6 +1941,21 @@ index 76a05fde0b88e8e80d78e0193a39368ff97bd4f0..3c2fd20f75dfc8a66670c793997d39c2
    const message = !discovery.authenticated
      ? "Pi has no usable models. Run `pi` in a terminal and use /login, or configure an API key in ~/.pi/agent."
      : discovery.unavailableActiveModel === undefined
+diff --git a/packages/shared/package.json b/packages/shared/package.json
+index 123da46863a99311e0cd7ee6a6aebd6aef3355d2..b094ac02b61fe1bdac122616b7e890f2b479cd8d 100644
+--- a/packages/shared/package.json
++++ b/packages/shared/package.json
+@@ -690,6 +690,10 @@
+     "./assistantInsights": {
+       "types": "./src/assistantInsights.ts",
+       "import": "./src/assistantInsights.ts"
++    },
++    "./tokenSpeed": {
++      "types": "./src/tokenSpeed.ts",
++      "import": "./src/tokenSpeed.ts"
+     }
+   },
+   "scripts": {
 diff --git a/packages/shared/src/otelEnvironment.test.ts b/packages/shared/src/otelEnvironment.test.ts
 index 746beabff76097e9c3c8fdf7eef3c3baa7fbdff9..c416a355a156d01f36f56437fb175654eb9d237b 100644
 --- a/packages/shared/src/otelEnvironment.test.ts
@@ -1027,3 +2064,156 @@ index 29267c634414deb32c9ab442b347104e8593530f..230bfb49c550b993927f1fbbbd772cb6
      ),
      Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))),
      Effect.orDie,
+diff --git a/packages/shared/src/tokenSpeed.test.ts b/packages/shared/src/tokenSpeed.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..37d89a9b9f8ab5fd036f0d8734e0c2572e791cac
+--- /dev/null
++++ b/packages/shared/src/tokenSpeed.test.ts
+@@ -0,0 +1,63 @@
++import { describe, expect, it } from "vite-plus/test";
++
++import {
++  computeMessageOutputTokensPerSecond,
++  computeTurnOutputTokensPerSecond,
++  mergeDurationSpansMs,
++} from "./tokenSpeed.ts";
++
++describe("tokenSpeed", () => {
++  describe("computeMessageOutputTokensPerSecond", () => {
++    it("computes decode speed excluding the first streamed token", () => {
++      expect(computeMessageOutputTokensPerSecond(101, 1000)).toBe(100);
++      expect(computeMessageOutputTokensPerSecond(228, 1000)).toBe(227);
++    });
++
++    it("skips noisy short replies or durations", () => {
++      expect(computeMessageOutputTokensPerSecond(7, 1000)).toBeUndefined();
++      expect(computeMessageOutputTokensPerSecond(50, 249)).toBeUndefined();
++      expect(computeMessageOutputTokensPerSecond(undefined, 1000)).toBeUndefined();
++    });
++  });
++
++  describe("mergeDurationSpansMs", () => {
++    it("sums disjoint generation spans and merges overlapping ones", () => {
++      expect(
++        mergeDurationSpansMs([
++          { startMs: 1000, endMs: 2000 },
++          { startMs: 1500, endMs: 2500 },
++          { startMs: 5000, endMs: 6500 },
++        ]),
++      ).toBe(3000);
++    });
++
++    it("ignores invalid or zero-length spans", () => {
++      expect(
++        mergeDurationSpansMs([
++          { startMs: 1000, endMs: 1000 },
++          { startMs: 2000, endMs: 1500 },
++        ]),
++      ).toBe(0);
++    });
++  });
++
++  describe("computeTurnOutputTokensPerSecond", () => {
++    it("computes turn speed across non-contiguous generation windows excluding tool waits", () => {
++      // 1508 tokens across 6.851s of active generation (matching real multi-tool turns)
++      expect(
++        computeTurnOutputTokensPerSecond(1508, [
++          { startMs: 0, endMs: 1112 },
++          { startMs: 8000, endMs: 10025 },
++          { startMs: 16000, endMs: 17442 },
++          { startMs: 24000, endMs: 25242 },
++          { startMs: 25242, endMs: 26272 },
++        ]),
++      ).toBe(220.1);
++    });
++
++    it("returns undefined below thresholds", () => {
++      expect(computeTurnOutputTokensPerSecond(5, [{ startMs: 0, endMs: 1000 }])).toBeUndefined();
++      expect(computeTurnOutputTokensPerSecond(50, [{ startMs: 0, endMs: 100 }])).toBeUndefined();
++    });
++  });
++});
+diff --git a/packages/shared/src/tokenSpeed.ts b/packages/shared/src/tokenSpeed.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9833f844485daf131399f3990c2a359a35ac9ec9
+--- /dev/null
++++ b/packages/shared/src/tokenSpeed.ts
+@@ -0,0 +1,78 @@
++/** Replies shorter than this give a noisy speed reading, so they are skipped. */
++const TOKEN_SPEED_MIN_OUTPUT_TOKENS = 8;
++const TOKEN_SPEED_MIN_DURATION_MS = 250;
++
++export interface TokenGenerationSpan {
++  readonly startMs: number;
++  readonly endMs: number;
++}
++
++/**
++ * Decode speed for a single streamed model reply where the first delta already carried a token.
++ * Rounded to one decimal place (tok/s), or `undefined` when the sample is too short.
++ */
++export function computeMessageOutputTokensPerSecond(
++  outputTokens: number | null | undefined,
++  elapsedMs: number,
++): number | undefined {
++  if (
++    outputTokens == null ||
++    !Number.isFinite(outputTokens) ||
++    !Number.isFinite(elapsedMs) ||
++    outputTokens < TOKEN_SPEED_MIN_OUTPUT_TOKENS ||
++    elapsedMs < TOKEN_SPEED_MIN_DURATION_MS
++  ) {
++    return undefined;
++  }
++  const speed = Math.round(((outputTokens - 1) / elapsedMs) * 10_000) / 10;
++  return Number.isFinite(speed) && speed > 0 ? speed : undefined;
++}
++
++/**
++ * Total non-overlapping duration across active generation spans, in milliseconds.
++ */
++export function mergeDurationSpansMs(spans: Iterable<TokenGenerationSpan>): number {
++  const valid: Array<TokenGenerationSpan> = [];
++  for (const span of spans) {
++    if (Number.isFinite(span.startMs) && Number.isFinite(span.endMs) && span.endMs > span.startMs) {
++      valid.push(span);
++    }
++  }
++  if (valid.length === 0) return 0;
++  valid.sort((left, right) => left.startMs - right.startMs || left.endMs - right.endMs);
++  let totalMs = 0;
++  let currentStart = valid[0]!.startMs;
++  let currentEnd = valid[0]!.endMs;
++  for (let index = 1; index < valid.length; index += 1) {
++    const next = valid[index]!;
++    if (next.startMs <= currentEnd) {
++      if (next.endMs > currentEnd) currentEnd = next.endMs;
++    } else {
++      totalMs += currentEnd - currentStart;
++      currentStart = next.startMs;
++      currentEnd = next.endMs;
++    }
++  }
++  return totalMs + (currentEnd - currentStart);
++}
++
++/**
++ * Turn-level decode speed from total output tokens across active generation spans
++ * (reasoning and assistant message windows), excluding prompt reading and tool waits.
++ */
++export function computeTurnOutputTokensPerSecond(
++  outputTokens: number | null | undefined,
++  spans: Iterable<TokenGenerationSpan>,
++): number | undefined {
++  if (
++    outputTokens == null ||
++    !Number.isFinite(outputTokens) ||
++    outputTokens < TOKEN_SPEED_MIN_OUTPUT_TOKENS
++  ) {
++    return undefined;
++  }
++  const elapsedMs = mergeDurationSpansMs(spans);
++  if (elapsedMs < TOKEN_SPEED_MIN_DURATION_MS) return undefined;
++  const speed = Math.round((outputTokens / elapsedMs) * 10_000) / 10;
++  return Number.isFinite(speed) && speed > 0 ? speed : undefined;
++}
