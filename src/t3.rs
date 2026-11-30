@@ -5,7 +5,11 @@ use serde_json::json;
 use crate::claude::{read, write};
 use crate::paths::Paths;
 
-const DEFAULTS: [(&str, bool, &str); 2] = [("codex", false, "Codex off"), ("pi", true, "pi on")];
+const DEFAULTS: [(&str, bool, &str); 3] = [
+    ("codex", false, "Codex off"),
+    ("pi", true, "pi on"),
+    ("antigravity", true, "Antigravity on"),
+];
 
 // T3 Code adds about 60 tools of its own to every pi session (about 16,000 prompt tokens measured
 // on 0.1.11), too much for a local model. Both names are needed: the public one and its alias.
@@ -74,12 +78,16 @@ mod tests {
     #[test]
     fn creates_the_file_and_second_run_changes_nothing() {
         let (_d, paths) = setup();
-        assert_eq!(set_providers(&paths).unwrap(), ["Codex off", "pi on"]);
+        assert_eq!(
+            set_providers(&paths).unwrap(),
+            ["Codex off", "pi on", "Antigravity on"]
+        );
         assert_eq!(
             settings(&paths),
             json!({"providerInstances": {
                 "codex": {"driver": "codex", "enabled": false},
-                "pi": {"driver": "pi", "enabled": true, "config": {"launchArgs": PI_LAUNCH_ARGS}}
+                "pi": {"driver": "pi", "enabled": true, "config": {"launchArgs": PI_LAUNCH_ARGS}},
+                "antigravity": {"driver": "antigravity", "enabled": true}
             }})
         );
         assert!(PI_LAUNCH_ARGS.starts_with("--exclude-tools mcp__t3-code__*"));
@@ -105,7 +113,7 @@ mod tests {
             .keys()
             .cloned()
             .collect();
-        assert_eq!(ids, ["mine", "codex", "pi"]);
+        assert_eq!(ids, ["mine", "codex", "pi", "antigravity"]);
         assert_eq!(s["providerInstances"]["mine"], json!({"driver": "x"}));
     }
 
@@ -116,16 +124,23 @@ mod tests {
             &paths,
             r#"{"providerInstances": {"codex": {"driver": "codex", "enabled": true}}}"#,
         );
-        assert_eq!(set_providers(&paths).unwrap(), ["pi on"]);
+        assert_eq!(
+            set_providers(&paths).unwrap(),
+            ["pi on", "Antigravity on"]
+        );
         let s = settings(&paths);
         assert_eq!(s["providerInstances"]["codex"]["enabled"], json!(true));
         assert_eq!(s["providerInstances"]["pi"]["enabled"], json!(true));
+        assert_eq!(
+            s["providerInstances"]["antigravity"]["enabled"],
+            json!(true)
+        );
     }
 
     #[test]
     fn an_entry_with_the_same_driver_under_another_id_counts() {
         let (_d, paths) = setup();
-        let text = r#"{"providerInstances": {"pi-local": {"driver": "pi"}, "codex-work": {"driver": "codex"}}}"#;
+        let text = r#"{"providerInstances": {"pi-local": {"driver": "pi"}, "codex-work": {"driver": "codex"}, "agy-work": {"driver": "antigravity"}}}"#;
         seed(&paths, text);
         assert!(set_providers(&paths).unwrap().is_empty());
         assert_eq!(fs::read_to_string(paths.t3_settings()).unwrap(), text);

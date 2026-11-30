@@ -47,6 +47,18 @@ min_version = ""
 hint = "Sign in: run `claude auth login`."
 manual = "install Claude Code from https://claude.com/product/claude-code, then run `claude auth login`"
 
+[[tool]]
+name = "agy"
+description = "Antigravity CLI (detected, never installed)"
+harnesses = []
+default = []
+base = true
+required = false
+check = ["agy", "--version"]
+min_version = ""
+hint = "Sign in via Antigravity or T3 Code Settings → Providers → Antigravity."
+manual = "install Antigravity CLI (`agy`), then sign in"
+
 # --- toggles ---
 
 [[tool]]

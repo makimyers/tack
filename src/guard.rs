@@ -46,12 +46,27 @@ const CREDENTIAL_PATHS: &[&str] = &[
     ".claude/.credentials.json",
     ".pi/agent/auth.json",
     ".codex/auth.json",
+    ".gemini/oauth_creds.json",
 ];
 
 const ENV_ALLOWED: &[&str] = &[".env.example", ".env.sample", ".env.template"];
 
 /// Tools that only read, list or search; any other tool may write to the paths it names.
-const READ_TOOLS: &[&str] = &["read", "glob", "grep", "ls", "find", "notebookread"];
+const READ_TOOLS: &[&str] = &[
+    "read",
+    "glob",
+    "grep",
+    "ls",
+    "find",
+    "notebookread",
+    "read_file",
+    "view_file",
+    "view_file_outline",
+    "view_code_item",
+    "list_dir",
+    "find_by_name",
+    "grep_search",
+];
 
 const KEYCHAIN_READS: &[&str] = &[
     "find-generic-password",
@@ -123,17 +138,36 @@ struct Call {
     cwd: Option<PathBuf>,
 }
 
-/// Claude Code sends `{tool_name, tool_input, cwd, ...}`; the pi extension sends `{tool, input, cwd}`.
+/// Claude Code sends `{tool_name, tool_input, cwd, ...}`; the pi extension sends
+/// `{tool, input, cwd}`; Antigravity sends `{toolCall: {name, args}, cwd, ...}`.
 fn parse(harness: Harness, stdin: &str) -> Option<Call> {
     let v: Value = serde_json::from_str(stdin).ok()?;
+    let cwd = v
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            v.get("workspacePaths")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+        })
+        .map(PathBuf::from);
+    if harness == Harness::Agy {
+        let tc = v.get("toolCall")?.as_object()?;
+        let tool = tc.get("name")?.as_str()?.to_string();
+        let input = tc.get("args").filter(|i| i.is_object())?.clone();
+        return Some(Call { tool, input, cwd });
+    }
     let (tool_key, input_key) = match harness {
         Harness::Claude => ("tool_name", "tool_input"),
         Harness::Pi => ("tool", "input"),
+        Harness::Agy => unreachable!(),
     };
     Some(Call {
         tool: v.get(tool_key)?.as_str()?.to_string(),
         input: v.get(input_key).filter(|i| i.is_object())?.clone(),
-        cwd: v.get("cwd").and_then(Value::as_str).map(PathBuf::from),
+        cwd,
     })
 }
 
@@ -150,17 +184,31 @@ fn check_input(tool: &str, input: &Value, ctx: &Ctx) -> Option<String> {
     let tool = tool.to_ascii_lowercase();
     let field = |k: &str| input.get(k).and_then(Value::as_str);
     // Glob patterns are relative to the tool's search root, not the cwd.
+    let search_root = field("path")
+        .or_else(|| field("SearchDirectory"))
+        .or_else(|| field("SearchPath"));
     let in_root = Ctx {
-        cwd: field("path").map_or_else(|| ctx.cwd.clone(), |p| normalize(p, ctx)),
+        cwd: search_root.map_or_else(|| ctx.cwd.clone(), |p| normalize(p, ctx)),
         ..ctx.clone()
     };
-    let mut paths: Vec<(&str, &Ctx)> = ["file_path", "path", "notebook_path"]
-        .iter()
-        .filter_map(|k| Some((field(k)?, ctx)))
-        .collect();
+    let mut paths: Vec<(&str, &Ctx)> = [
+        "file_path",
+        "path",
+        "notebook_path",
+        "Path",
+        "AbsolutePath",
+        "TargetFile",
+        "DirectoryPath",
+        "SearchPath",
+        "SearchDirectory",
+    ]
+    .iter()
+    .filter_map(|k| Some((field(k)?, ctx)))
+    .collect();
     // A grep pattern is a regex, not a path: searching code for ".env" is everyday work.
-    if tool != "grep" {
+    if tool != "grep" && tool != "grep_search" {
         paths.extend(field("pattern").map(|p| (p, &in_root)));
+        paths.extend(field("Pattern").map(|p| (p, &in_root)));
     }
     paths.extend(field("glob").map(|p| (p, &in_root)));
     let writes = !READ_TOOLS.contains(&tool.as_str());
@@ -169,7 +217,11 @@ fn check_input(tool: &str, input: &Value, ctx: &Ctx) -> Option<String> {
         .find_map(|(p, c)| {
             check_path(p, c, false).or_else(|| writes.then(|| check_tack(p, c)).flatten())
         })
-        .or_else(|| field("command").and_then(|c| check_command(c, ctx, 0)))
+        .or_else(|| {
+            field("command")
+                .or_else(|| field("CommandLine"))
+                .and_then(|c| check_command(c, ctx, 0))
+        })
 }
 
 fn check_path(raw: &str, ctx: &Ctx, env_ok: bool) -> Option<String> {
@@ -745,6 +797,93 @@ mod tests {
 
     fn pi(tool: &str, input: &Value) -> String {
         json!({"tool": tool.to_lowercase(), "input": input, "cwd": "/work/proj"}).to_string()
+    }
+
+    fn agy(tool: &str, args: &Value) -> String {
+        json!({"toolCall": {"id": "t1", "name": tool, "args": args}, "cwd": "/work/proj"})
+            .to_string()
+    }
+
+    #[test]
+    fn antigravity_tool_payloads_are_checked() {
+        let (home, tack) = (Path::new(HOME), Path::new("/home/u/.tack"));
+        // Shell command
+        assert_eq!(
+            judge(
+                Harness::Agy,
+                &agy("run_command", &json!({"CommandLine": "git push --force"})),
+                home,
+                tack
+            )
+            .0,
+            2
+        );
+        assert_eq!(
+            judge(
+                Harness::Agy,
+                &agy("run_command", &json!({"CommandLine": "git status"})),
+                home,
+                tack
+            )
+            .0,
+            0
+        );
+        // Credential & env file reads
+        assert_eq!(
+            judge(
+                Harness::Agy,
+                &agy("read_file", &json!({"Path": "~/.ssh/id_ed25519"})),
+                home,
+                tack
+            )
+            .0,
+            2
+        );
+        assert_eq!(
+            judge(
+                Harness::Agy,
+                &agy("view_file", &json!({"AbsolutePath": "/home/u/.gemini/oauth_creds.json"})),
+                home,
+                tack
+            )
+            .0,
+            2
+        );
+        // Read-only grep_search with ".env" query is allowed; reading .env directly is denied
+        assert_eq!(
+            judge(
+                Harness::Agy,
+                &agy(
+                    "grep_search",
+                    &json!({"SearchPath": "/work/proj", "Query": ".env"})
+                ),
+                home,
+                tack
+            )
+            .0,
+            0
+        );
+        // Writing to tack's own files is denied; reading is allowed
+        assert_eq!(
+            judge(
+                Harness::Agy,
+                &agy("write_to_file", &json!({"TargetFile": "~/.tack/state.toml"})),
+                home,
+                tack
+            )
+            .0,
+            2
+        );
+        assert_eq!(
+            judge(
+                Harness::Agy,
+                &agy("read_file", &json!({"Path": "~/.tack/state.toml"})),
+                home,
+                tack
+            )
+            .0,
+            0
+        );
     }
 
     /// Runs one input through both harness shapes; both must agree.

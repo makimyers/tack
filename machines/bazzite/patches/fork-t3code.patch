@@ -1,27 +1,93 @@
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
-index 92a67f29471e23b1adeb764060f7874df2efd15f..03fe1b090c12aa99221bde4f1b2c4c28bdab5a6f 100644
+index 92a67f29471e23b1adeb764060f7874df2efd15f..4511f39873325fcb86a834f44fd64f2fef504acb 100644
 --- a/apps/desktop/package.json
 +++ b/apps/desktop/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "@t3tools/desktop",
 -  "version": "0.1.12",
-+  "version": "0.1.13-maki.1",
++  "version": "0.1.13-maki.2",
    "private": true,
    "type": "module",
    "main": "dist-electron/boot.cjs",
 diff --git a/apps/server/package.json b/apps/server/package.json
-index 033a4e5dd726ab0014d36030f366d45d4458da8e..7af9a37da686dcdd5f8fade8da119354c7827727 100644
+index 033a4e5dd726ab0014d36030f366d45d4458da8e..85ebeff12ce437e154ebced5bff2f0be0df6426e 100644
 --- a/apps/server/package.json
 +++ b/apps/server/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "t3",
 -  "version": "0.1.12",
-+  "version": "0.1.13-maki.1",
++  "version": "0.1.13-maki.2",
    "license": "MIT",
    "repository": {
      "type": "git",
+diff --git a/apps/server/src/provider/antigravityAuthSupport.test.ts b/apps/server/src/provider/antigravityAuthSupport.test.ts
+index c48f5675c6975f3644df1cbb86a5716058d749a8..1388d1a8b51dcac5927ab5803d641bed5bd76da1 100644
+--- a/apps/server/src/provider/antigravityAuthSupport.test.ts
++++ b/apps/server/src/provider/antigravityAuthSupport.test.ts
+@@ -706,6 +706,15 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
+           path.join(userGemini, "config", "skills.json"),
+           JSON.stringify({ entries: [{ path: "/tmp/shared-skills" }] }),
+         );
++        yield* fs.writeFileString(
++          path.join(userGemini, "config", "hooks.json"),
++          JSON.stringify({ "tack-guard": { PreToolUse: [] } }),
++        );
++        yield* fs.writeFileString(
++          path.join(userGemini, "config", "mcp_config.json"),
++          JSON.stringify({ mcpServers: {} }),
++        );
++        yield* fs.makeDirectory(path.join(userGemini, "config", "plugins"), { recursive: true });
+ 
+         yield* prepareAntigravityProfile({ profileDirectory, userHome });
+         expect(yield* fs.readLink(path.join(profileDirectory, "AGENTS.md"))).toBe(
+@@ -717,6 +726,15 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
+         expect(yield* fs.readLink(path.join(profileDirectory, "config", "skills.json"))).toBe(
+           path.join(userGemini, "config", "skills.json"),
+         );
++        expect(yield* fs.readLink(path.join(profileDirectory, "config", "hooks.json"))).toBe(
++          path.join(userGemini, "config", "hooks.json"),
++        );
++        expect(yield* fs.readLink(path.join(profileDirectory, "config", "mcp_config.json"))).toBe(
++          path.join(userGemini, "config", "mcp_config.json"),
++        );
++        expect(yield* fs.readLink(path.join(profileDirectory, "config", "plugins"))).toBe(
++          path.join(userGemini, "config", "plugins"),
++        );
+ 
+         yield* fs.remove(path.join(userGemini, "AGENTS.md"));
+         yield* fs.remove(path.join(userGemini, "config", "skills.json"));
+diff --git a/apps/server/src/provider/antigravityAuthSupport.ts b/apps/server/src/provider/antigravityAuthSupport.ts
+index 4bd6c0a179808b6b69e8959da6b1e782cd9cf2df..4fe7ae8ace0f15913ba747ef4532d693f4b9918b 100644
+--- a/apps/server/src/provider/antigravityAuthSupport.ts
++++ b/apps/server/src/provider/antigravityAuthSupport.ts
+@@ -258,9 +258,12 @@ const antigravityUserConfigFiles = [
+   ["AGENTS.md"],
+   ["GEMINI.md"],
+   ["config", "skills.json"],
++  ["config", "hooks.json"],
++  ["config", "mcp_config.json"],
++  ["config", "plugins.json"],
+ ] as const;
+ 
+-/** Private GEMINI_HOME isolates credentials/hooks/MCP; link global skills and rules from the real ~/.gemini. */
++/** Private GEMINI_HOME isolates credentials; link global skills, plugins, hooks, MCP, and rules from the real ~/.gemini. */
+ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
+   readonly profileDirectory: string;
+   readonly userHome: string;
+@@ -275,6 +278,11 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
+   for (const [link, target, type] of [
+     [links[0], targets[0], directoryType],
+     [links[1], targets[1], directoryType],
++    [
++      path.join(input.profileDirectory, "config", "plugins"),
++      path.join(userGemini, "config", "plugins"),
++      directoryType,
++    ],
+     // File symlinks need elevation or Developer Mode on Windows, so config files are copied there.
+     ...(input.platform === "win32"
+       ? []
 diff --git a/apps/server/src/provider/model-manifest.json b/apps/server/src/provider/model-manifest.json
 index 09dcf0f752448dac042512f931401c2e01a48f49..8e97e744919e6c24a78183edfe933a2e42ed3790 100644
 --- a/apps/server/src/provider/model-manifest.json
@@ -149,14 +215,14 @@ index 7f8be6fa934c7776090420a590fcf618f0b73421..d3f1e1e40160c29f9369bf0a92ae76ac
          </div>
        </div>
 diff --git a/apps/web/package.json b/apps/web/package.json
-index b659755c899bd98db4c6d532d5c9ff902abb8932..271fd51afe22497d01c943a8613c64ee1404873b 100644
+index b659755c899bd98db4c6d532d5c9ff902abb8932..0e5c77f46e35fd3b94140bbd4897e0284959978b 100644
 --- a/apps/web/package.json
 +++ b/apps/web/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "@t3tools/web",
 -  "version": "0.1.12",
-+  "version": "0.1.13-maki.1",
++  "version": "0.1.13-maki.2",
    "private": true,
    "type": "module",
    "scripts": {
@@ -568,14 +634,14 @@ index 37374b79b1b04424085590207094af05565e11d8..d2ef1373f498a83d36e6839e22f5be89
      };
    }
 diff --git a/packages/contracts/package.json b/packages/contracts/package.json
-index 0bae5d2f246663d32029fa8eca7cceb20de6fefc..ee060182274364228c7fb74729bc9d1d99d12e3c 100644
+index 0bae5d2f246663d32029fa8eca7cceb20de6fefc..3df29158f00d6919dba88dc75369cdec9e6666f5 100644
 --- a/packages/contracts/package.json
 +++ b/packages/contracts/package.json
 @@ -1,6 +1,6 @@
  {
    "name": "@t3tools/contracts",
 -  "version": "0.1.12",
-+  "version": "0.1.13-maki.1",
++  "version": "0.1.13-maki.2",
    "private": true,
    "files": [
      "dist"

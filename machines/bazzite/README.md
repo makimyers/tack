@@ -20,7 +20,7 @@ are still machine setup steps. The script prints their commands.
 | `versions.env` + `avalon-weights.tsv` | Bazzite restore and `tack doctor` | Pinned T3, Node, pnpm, Pi, and Avalon weight revisions and checksums |
 | `tack.toml` | `~/.tack/tack.toml` | the one local model: Qwen3.8 Flash-Next, Avalon long (256K context, port 8080) |
 | `tack.desktop` | `~/.local/share/applications/` | the **Tack** app-menu item (`tack open` in a Konsole window) |
-| `t3-fork.sh` | `~/.t3/runtime/versions/0.1.13-maki.1/` + global `t3` | builds and installs the T3 Code fork (stock npm `t3` lacks its changes) |
+| `t3-fork.sh` | `~/.t3/runtime/versions/0.1.13-maki.2/` + global `t3` | builds and installs the T3 Code fork (stock npm `t3` lacks its changes) |
 | `pi-mcp.json` | `~/.pi/agent/mcp.json` | Godot AI for pi, loaded only when a task searches for it |
 
 ## Daily use

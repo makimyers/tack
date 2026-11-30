@@ -8,7 +8,7 @@ use crate::link::{self, Status as LinkStatus};
 use crate::manifest::{self, Manifest};
 use crate::paths::{Harness, Paths};
 use crate::state::State;
-use crate::{claude, pi, rules, run, store};
+use crate::{agy, claude, pi, rules, run, store};
 
 const NODE_MIN: run::Version = [22, 19, 0];
 
@@ -160,6 +160,7 @@ pub fn run(paths: &Paths, m: &Manifest, state: &State) -> Vec<Check> {
                     let (installed, what) = match h {
                         Harness::Claude => (claude::hook_installed(paths), "Claude Code hook"),
                         Harness::Pi => (pi::extension_installed(paths), "pi extension"),
+                        Harness::Agy => (agy::hook_installed(paths), "Antigravity hook"),
                     };
                     out.push(if installed {
                         ok(&name, format!("{what} installed"))

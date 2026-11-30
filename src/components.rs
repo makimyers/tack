@@ -7,7 +7,7 @@ use crate::manifest::{self, InstallStep, Manifest, Skill, Tool};
 use crate::paths::{Harness, Paths};
 use crate::run::{self, Version};
 use crate::state::State;
-use crate::{claude, pi, rules, store};
+use crate::{agy, claude, pi, rules, store};
 
 pub enum Kind<'a> {
     Guard,
@@ -89,6 +89,8 @@ pub fn set(
                 (Harness::Claude, false) => claude::remove_hook(paths)?,
                 (Harness::Pi, true) => pi::install_extension(paths)?,
                 (Harness::Pi, false) => pi::remove_extension(paths)?,
+                (Harness::Agy, true) => agy::install_hook(paths)?,
+                (Harness::Agy, false) => agy::remove_hook(paths)?,
             };
             Ok(if changed {
                 Outcome::Changed

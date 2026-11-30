@@ -1,3 +1,4 @@
+mod agy;
 mod claude;
 mod components;
 mod doctor;
@@ -73,7 +74,7 @@ enum Cmd {
     Uninstall,
     #[command(hide = true)]
     Guard {
-        #[arg(long, value_parser = ["claude", "pi"])]
+        #[arg(long, value_parser = ["claude", "pi", "agy"])]
         harness: String,
     },
 }
@@ -89,6 +90,9 @@ struct Toggle {
     /// Only pi
     #[arg(long)]
     pi: bool,
+    /// Only Antigravity
+    #[arg(long, alias = "antigravity")]
+    agy: bool,
 }
 
 fn main() {
@@ -128,16 +132,33 @@ fn dispatch(paths: &Paths, cmd: Option<Cmd>) -> Result<i32> {
 
 /// Hook entry point. Kept apart from manifest loading so a broken tack.toml cannot open the gate.
 fn guard_cmd(harness: &str) -> i32 {
+    let h = Harness::parse(harness).unwrap_or(Harness::Claude);
     let Some(home) = std::env::var_os("HOME") else {
-        eprintln!("Blocked by tack guard: HOME is not set");
+        let msg = "Blocked by tack guard: HOME is not set";
+        if h == Harness::Agy {
+            println!(
+                "{}",
+                serde_json::json!({"decision": "deny", "reason": msg})
+            );
+            return 0;
+        }
+        eprintln!("{msg}");
         return 2;
     };
     let mut input = String::new();
     if std::io::stdin().read_to_string(&mut input).is_err() {
         input.clear();
     }
-    let h = Harness::parse(harness).unwrap_or(Harness::Claude);
     let (code, msg) = guard::run(h, &input, Path::new(&home));
+    if h == Harness::Agy {
+        let out = if code == 0 {
+            serde_json::json!({"decision": "allow"})
+        } else {
+            serde_json::json!({"decision": "deny", "reason": msg})
+        };
+        println!("{out}");
+        return 0;
+    }
     if !msg.is_empty() {
         eprintln!("{msg}");
     }
@@ -304,10 +325,14 @@ fn toggle(paths: &Paths, t: Toggle, on: bool) -> Result<i32> {
     let m = manifest::load(paths)?;
     let comps = components::all(&m);
     let mut state = load_state(paths, &comps)?;
-    let flags: Vec<Harness> = [(t.claude, Harness::Claude), (t.pi, Harness::Pi)]
-        .into_iter()
-        .filter_map(|(set, h)| set.then_some(h))
-        .collect();
+    let flags: Vec<Harness> = [
+        (t.claude, Harness::Claude),
+        (t.pi, Harness::Pi),
+        (t.agy, Harness::Agy),
+    ]
+    .into_iter()
+    .filter_map(|(set, h)| set.then_some(h))
+    .collect();
 
     let mut targets: Vec<(&Component, Vec<Harness>)> = Vec::new();
     for name in &t.names {
@@ -401,7 +426,7 @@ fn list(paths: &Paths, all: bool, next: bool) -> Result<i32> {
         }
     };
 
-    let mut rows: Vec<[String; 4]> = Vec::new();
+    let mut rows: Vec<[String; 5]> = Vec::new();
     let mut groups = BTreeSet::new();
     for c in &comps {
         if all || c.group.is_empty() {
@@ -409,6 +434,7 @@ fn list(paths: &Paths, all: bool, next: bool) -> Result<i32> {
                 c.name.into(),
                 cell(c, Harness::Claude).into(),
                 cell(c, Harness::Pi).into(),
+                cell(c, Harness::Agy).into(),
                 c.description.into(),
             ]);
         } else if groups.insert(c.group) {
@@ -431,34 +457,39 @@ fn list(paths: &Paths, all: bool, next: bool) -> Result<i32> {
                 c.group.into(),
                 group_cell(Harness::Claude),
                 group_cell(Harness::Pi),
+                group_cell(Harness::Agy),
                 format!("group of {} skills", members.len()),
             ]);
         }
     }
 
-    // Lines stay under 100 columns: name, two 6-wide cells, description clipped to what is left.
+    // Lines stay under 100 columns: name, three 6-wide cells, description clipped to what is left.
     let name_w = rows
         .iter()
         .map(|r| r[0].chars().count())
         .max()
         .unwrap_or(0)
         .clamp(4, 32);
-    let desc_w = 99 - name_w - 15;
-    let line = |r: [&str; 4]| {
+    let desc_w = 99usize.saturating_sub(name_w + 22);
+    let line = |r: [&str; 5]| {
         let text = format!(
-            "{:<name_w$} {:<6} {:<6} {}",
+            "{:<name_w$} {:<6} {:<6} {:<6} {}",
             clip(r[0], name_w),
             r[1],
             r[2],
-            clip(r[3], desc_w)
+            r[3],
+            clip(r[4], desc_w)
         );
         println!("{}", text.trim_end());
     };
-    line(["name", "claude", "pi", "description"]);
+    line(["name", "claude", "pi", "agy", "description"]);
     for r in &rows {
-        line([&r[0], &r[1], &r[2], &r[3]]);
+        line([&r[0], &r[1], &r[2], &r[3], &r[4]]);
     }
-    if rows.iter().any(|r| r[1] == "exists" || r[2] == "exists") {
+    if rows
+        .iter()
+        .any(|r| r[1] == "exists" || r[2] == "exists" || r[3] == "exists")
+    {
         println!("exists = a file tack did not create has that name; tack leaves it alone");
     }
 
@@ -481,7 +512,7 @@ fn list(paths: &Paths, all: bool, next: bool) -> Result<i32> {
     );
     println!("See individual skills: tack list --all");
     println!("Change a skill or group: tack on <name> --pi  or  tack off <name> --pi");
-    println!("Use --claude for Claude Code. Open a new agent chat after changes.");
+    println!("Use --claude or --agy for Claude Code / Antigravity. Open a new agent chat after changes.");
 
     if next {
         let step = if !paths.tack_bin().is_file() {
@@ -640,6 +671,7 @@ fn uninstall(paths: &Paths) -> Result<i32> {
     }
     claude::remove_hook(paths)?;
     pi::remove_extension(paths)?;
+    agy::remove_hook(paths)?;
     for h in Harness::ALL {
         rules::set(paths, h, false)?;
     }

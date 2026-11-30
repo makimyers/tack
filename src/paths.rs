@@ -6,15 +6,17 @@ use anyhow::{Context, Result};
 pub enum Harness {
     Claude,
     Pi,
+    Agy,
 }
 
 impl Harness {
-    pub const ALL: [Harness; 2] = [Harness::Claude, Harness::Pi];
+    pub const ALL: [Harness; 3] = [Harness::Claude, Harness::Pi, Harness::Agy];
 
     pub fn name(self) -> &'static str {
         match self {
             Harness::Claude => "claude",
             Harness::Pi => "pi",
+            Harness::Agy => "agy",
         }
     }
 
@@ -22,6 +24,7 @@ impl Harness {
         match s {
             "claude" => Some(Harness::Claude),
             "pi" => Some(Harness::Pi),
+            "agy" | "antigravity" => Some(Harness::Agy),
             _ => None,
         }
     }
@@ -34,6 +37,7 @@ pub struct Paths {
     pub tack: PathBuf,
     pub claude: PathBuf,
     pub pi: PathBuf,
+    pub gemini: PathBuf,
     pub t3: PathBuf,
 }
 
@@ -47,6 +51,9 @@ impl Paths {
         if let Some(dir) = non_empty_env("CLAUDE_CONFIG_DIR") {
             paths.claude = dir;
         }
+        if let Some(dir) = non_empty_env("GEMINI_HOME") {
+            paths.gemini = dir;
+        }
         if let Some(dir) = non_empty_env("T3CODE_HOME") {
             paths.t3 = dir;
         }
@@ -59,6 +66,7 @@ impl Paths {
             tack: home.join(".tack"),
             claude: home.join(".claude"),
             pi: home.join(".pi").join("agent"),
+            gemini: home.join(".gemini"),
             t3: home.join(".t3"),
         }
     }
@@ -87,10 +95,11 @@ impl Paths {
         self.tack.join("backup")
     }
 
-    pub fn config_dir(&self, harness: Harness) -> &Path {
+    pub fn config_dir(&self, harness: Harness) -> PathBuf {
         match harness {
-            Harness::Claude => &self.claude,
-            Harness::Pi => &self.pi,
+            Harness::Claude => self.claude.clone(),
+            Harness::Pi => self.pi.clone(),
+            Harness::Agy => self.gemini.join("config"),
         }
     }
 
@@ -102,6 +111,10 @@ impl Paths {
         self.claude.join("settings.json")
     }
 
+    pub fn agy_hooks(&self) -> PathBuf {
+        self.gemini.join("config").join("hooks.json")
+    }
+
     pub fn t3_settings(&self) -> PathBuf {
         self.t3.join("userdata").join("settings.json")
     }
@@ -111,6 +124,7 @@ impl Paths {
         match harness {
             Harness::Claude => self.claude.join("CLAUDE.md"),
             Harness::Pi => self.pi.join("AGENTS.md"),
+            Harness::Agy => self.gemini.join("GEMINI.md"),
         }
     }
 

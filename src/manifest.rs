@@ -347,7 +347,7 @@ mod tests {
             .collect();
         assert!(!sp.is_empty());
         for s in sp {
-            assert_eq!(s.default, ["claude"], "{}", s.name);
+            assert_eq!(s.default, ["claude", "agy"], "{}", s.name);
         }
         let tgrep = m.tool.iter().find(|t| t.name == "tgrep").unwrap();
         assert!(tgrep.default.is_empty());

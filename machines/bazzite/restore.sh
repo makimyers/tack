@@ -22,7 +22,7 @@ if [ ! -e "$tack_home/tack.toml" ]; then
 fi
 sh "$root/install.sh"
 ln -sfnT "$here/dependencies.sh" "$tack_home/bin/check-dependencies"
-tack on --pi superpowers games \
+tack on --pi --agy superpowers games \
   3d-essentials animation-system audio-system camera-system event-bus \
   gdscript-advanced gdscript-patterns godot-brainstorming godot-code-review godot-debugging \
   godot-optimization godot-testing godot-ui hud-system input-handling math-essentials \
@@ -34,12 +34,18 @@ mkdir -p "$HOME/.local/share/applications"
 cp "$here/tack.desktop" "$HOME/.local/share/applications/tack.desktop"
 command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true
 
-# 5. pi's MCP servers (Godot AI, loaded only when a task needs it). An existing file is kept.
+# 5. pi and Antigravity MCP servers (Godot AI). Existing files are kept.
 if [ -f "$HOME/.pi/agent/mcp.json" ]; then
   echo "kept ~/.pi/agent/mcp.json (compare with $here/pi-mcp.json)"
 else
   mkdir -p "$HOME/.pi/agent"
   cp "$here/pi-mcp.json" "$HOME/.pi/agent/mcp.json"
+fi
+if [ -f "$HOME/.gemini/config/mcp_config.json" ]; then
+  echo "kept ~/.gemini/config/mcp_config.json (compare with $here/agy-mcp.json)"
+else
+  mkdir -p "$HOME/.gemini/config"
+  cp "$here/agy-mcp.json" "$HOME/.gemini/config/mcp_config.json"
 fi
 
 cat <<EOF
