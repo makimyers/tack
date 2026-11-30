@@ -123,6 +123,16 @@ default = ["claude", "agy"]
 group = ""
 
 [[skill]]
+name = "research-first"
+description = "Researches expert YouTube talks before coding or ticketing"
+source = "own"
+path = "research-first"
+rev = ""
+harnesses = ["claude", "pi", "agy"]
+default = ["claude", "agy"]
+group = ""
+
+[[skill]]
 name = "web-scrape"
 description = "Fetches hard web pages, cheapest tool first"
 source = "own"

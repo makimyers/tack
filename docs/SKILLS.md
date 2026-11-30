@@ -1,10 +1,10 @@
 # Skills: where they came from
 
-The catalogue is `manifest/skills.toml` (schema: `docs/SPEC.md` 3.1). 149 entries:
+The catalogue is `manifest/skills.toml` (schema: `docs/SPEC.md` 3.1). 150 entries:
 
 | Group / source | Entries | On by default |
 |---|---|---|
-| own (`skills/`) | 10 | 7 both harnesses; `one-thing` and `local-worker` Claude only; `web-scrape` off |
+| own (`skills/`) | 11 | 7 both harnesses; `one-thing`, `local-worker` and `research-first` Claude/agy only; `web-scrape` off |
 | `games` (own: game-studio, adventure-level-design, playcap-review; from Ultimate Harness) | 3 | all, Claude Code only |
 | `godot` (jame581/GodotPrompter, MIT, pinned 426e8ab) | 59 | 27 for a 3D Godot 4.7 game, Claude Code only; the rest (C#, mobile, multiplayer, XR, web, 2D, named addons) off |
 | `bank` (own and third-party, see Bank below) | 20 | none |
@@ -77,6 +77,10 @@ from `gh repo view`, the epic label is `epic`, the Next file is `docs/roadmap/ne
 - Cut the "one task in a `multitree` batch" section and `tasks/NN-RALPH.md` (multi mode is gone).
 
 **one-thing**: unchanged.
+
+**research-first** (new in tack, 2026-11-30)
+- Scales to small tasks (2–4 videos, inline ticket notes) and large epics (6–12 videos, `docs/research/<topic>-YYYY-MM-DD.md`).
+- Searches `~/Projects/fork-youtube-transcript-api` with 1–2 keyword queries first, discovers and deduplicates new high-rated videos via `yt-dlp`, presents a curated table + JSON ID array for owner approval before scraping, then mines transcripts into `SEEN`/`SOURCED`/`OPEN` engineering specs and updates GitHub tickets.
 
 **web-scrape**
 - `scrapling` no longer from ult's module / `~/.ult/bin`; all CLIs (`yt-dlp`, `moli`, `lightpanda`,
