@@ -85,13 +85,22 @@ pub struct Manifest {
     /// The one local model pi uses; set in `$TACK_HOME/tack.toml`, never in the shipped catalogue.
     #[serde(default)]
     pub local_model: Option<LocalModel>,
+    /// Multiple switchable local models; first is pi's default. Set in `$TACK_HOME/tack.toml`.
+    #[serde(default)]
+    pub local_models: Vec<LocalModel>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LocalModel {
+    /// Short slug for `tack model on <id>` and T3 script ids; defaults to a slug of `model`.
+    #[serde(default)]
+    pub id: String,
     /// Shown in pi's model picker and in tack's output.
     pub name: String,
+    /// Optional short label for T3 Code's scripts menu; defaults to text after `·` in `name`.
+    #[serde(default)]
+    pub label: String,
     /// argv that starts the server and returns; safe to run when it is already up.
     pub up: Vec<String>,
     /// argv that stops the server; empty = `tack model off` says it cannot.
@@ -103,6 +112,37 @@ pub struct LocalModel {
     pub model: String,
     /// Context window the server is started with.
     pub context: u64,
+    /// When true, pi is told the model accepts image input (`"input": ["text", "image"]`).
+    #[serde(default)]
+    pub vision: bool,
+}
+
+impl LocalModel {
+    pub fn slug(&self) -> String {
+        if !self.id.is_empty() {
+            return self.id.clone();
+        }
+        self.model
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect()
+    }
+
+    pub fn menu_label(&self) -> &str {
+        if !self.label.is_empty() {
+            return &self.label;
+        }
+        self.name
+            .split_once(" · ")
+            .map(|(_, rest)| rest)
+            .unwrap_or(&self.name)
+    }
 }
 
 /// Embedded catalogue (or `$TACK_MANIFEST`, which tests use to replace it), then `$TACK_HOME/tack.toml`
@@ -145,6 +185,18 @@ impl Manifest {
         }
         if other.local_model.is_some() {
             self.local_model = other.local_model;
+        }
+        if !other.local_models.is_empty() {
+            self.local_models = other.local_models;
+        }
+    }
+
+    /// All configured local models, in order (first is pi's default).
+    pub fn all_local_models(&self) -> Vec<&LocalModel> {
+        if !self.local_models.is_empty() {
+            self.local_models.iter().collect()
+        } else {
+            self.local_model.iter().collect()
         }
     }
 
@@ -248,8 +300,20 @@ impl Manifest {
                 ));
             }
         }
-        if let Some(lm) = &self.local_model {
+        let mut lm_slugs = BTreeSet::new();
+        for lm in self.all_local_models() {
             let mut e = |msg: &str| errs.push(format!("local_model {}: {msg}", lm.name));
+            if !lm.id.is_empty()
+                && !lm
+                    .id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+            {
+                e("id must be letters, digits, - or _");
+            }
+            if !lm_slugs.insert(lm.slug()) {
+                e("duplicate local model id");
+            }
             if lm.up.is_empty() || lm.up.iter().any(String::is_empty) {
                 e("up must be a non-empty argv");
             }

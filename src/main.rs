@@ -65,10 +65,12 @@ enum Cmd {
     },
     /// Start T3 Code
     Open,
-    /// Switch the local model on or off, or show whether it runs
+    /// Switch a local model on or off, or show which one runs
     Model {
         #[arg(value_parser = ["on", "off", "status"], default_value = "status")]
         action: String,
+        /// Model id or name (when more than one local model is configured)
+        target: Option<String>,
     },
     /// Remove everything tack created (pi, T3 Code and Claude Code stay)
     Uninstall,
@@ -124,7 +126,7 @@ fn dispatch(paths: &Paths, cmd: Option<Cmd>) -> Result<i32> {
         Some(Cmd::Off(t)) => toggle(paths, t, false),
         Some(Cmd::Doctor { json }) => doctor_cmd(paths, json),
         Some(Cmd::Open) => open(paths),
-        Some(Cmd::Model { action }) => model_cmd(paths, &action),
+        Some(Cmd::Model { action, target }) => model_cmd(paths, &action, target.as_deref()),
         Some(Cmd::Uninstall) => uninstall(paths),
         Some(Cmd::Guard { harness }) => Ok(guard_cmd(&harness)),
     }
@@ -218,14 +220,20 @@ fn install(paths: &Paths, skip_tools: bool) -> Result<i32> {
         Ok(_) => {}
         Err(e) => println!("warn: {e:#}"),
     }
-    if let Some(lm) = &m.local_model {
-        match local::wire_pi(paths, lm) {
-            Ok(true) => println!("pi: default model {} ({})", lm.name, lm.base_url),
+    let local_models = m.all_local_models();
+    if !local_models.is_empty() {
+        match local::wire_pi(paths, &local_models) {
+            Ok(true) => println!(
+                "pi: default model {} ({}, {} local model(s))",
+                local_models[0].name,
+                local_models[0].base_url,
+                local_models.len()
+            ),
             Ok(false) => {}
             Err(e) => println!("warn: {e:#}"),
         }
     }
-    match local::wire_t3(paths, m.local_model.is_some()) {
+    match local::wire_t3(paths, &local_models) {
         Ok(true) => println!("t3: updated the scripts menu (Skills & tools)"),
         Ok(false) => {}
         Err(e) => println!("warn: {e:#}"),
@@ -572,9 +580,22 @@ fn open(paths: &Paths) -> Result<i32> {
             bail!("pinned T3 cannot start\n{detail}{error}  fix: run machines/bazzite/t3-fork.sh");
         }
     }
-    if let Some(lm) = manifest::load(paths)?.local_model {
-        if local::running(&lm) == Some(false) {
-            println!("{} is off; switch it on from T3 Code's scripts menu (Local model: on) or `tack model on`", lm.name);
+    let m = manifest::load(paths)?;
+    let local_models = m.all_local_models();
+    if !local_models.is_empty()
+        && local_models
+            .iter()
+            .all(|lm| local::running(lm) == Some(false))
+    {
+        if local_models.len() == 1 {
+            println!(
+                "{} is off; switch it on from T3 Code's scripts menu (Local model: on) or `tack model on`",
+                local_models[0].name
+            );
+        } else {
+            println!(
+                "no local model is running; start one from T3 Code's scripts menu or `tack model on <id>`"
+            );
         }
     }
     let local_bin = paths.local_bin();
@@ -603,30 +624,62 @@ fn open(paths: &Paths) -> Result<i32> {
     }
 }
 
-fn model_cmd(paths: &Paths, action: &str) -> Result<i32> {
-    let Some(lm) = manifest::load(paths)?.local_model else {
+fn model_cmd(paths: &Paths, action: &str, target: Option<&str>) -> Result<i32> {
+    let m = manifest::load(paths)?;
+    let models = m.all_local_models();
+    if models.is_empty() {
         println!(
-            "no local model set; add [local_model] to {}",
+            "no local model set; add [local_model] or [[local_models]] to {}",
             tilde(&paths.home, &paths.user_manifest())
         );
         return Ok(1);
-    };
+    }
     let ok = match action {
-        "on" => local::run(&lm.up)?,
-        "off" if lm.down.is_empty() => {
-            println!(
-                "[local_model] has no `down` command, so tack cannot stop {}",
-                lm.name
-            );
-            return Ok(1);
+        "on" => {
+            let chosen = match target {
+                Some(q) => match local::find_model(&models, q) {
+                    Some(lm) => lm,
+                    None => {
+                        let ids: Vec<String> = models.iter().map(|lm| lm.slug()).collect();
+                        eprintln!(
+                            "tack: unknown local model {q:?} (available: {})",
+                            ids.join(", ")
+                        );
+                        return Ok(1);
+                    }
+                },
+                None => models[0],
+            };
+            local::run(&chosen.up)?
         }
-        "off" => local::run(&lm.down)?,
+        "off" => {
+            let active = models
+                .iter()
+                .copied()
+                .find(|lm| local::running(lm) == Some(true))
+                .unwrap_or(models[0]);
+            if active.down.is_empty() {
+                println!(
+                    "[local_model] has no `down` command, so tack cannot stop {}",
+                    active.name
+                );
+                return Ok(1);
+            }
+            local::run(&active.down)?
+        }
         _ => true,
     };
-    match local::running(&lm) {
-        Some(true) => println!("● {}: ON ({})", lm.name, lm.base_url),
-        Some(false) => println!("○ {}: OFF", lm.name),
-        None => println!("? {}: cannot check {}", lm.name, lm.base_url),
+    for lm in &models {
+        let tag = if models.len() > 1 {
+            format!(" [{}]", lm.slug())
+        } else {
+            String::new()
+        };
+        match local::running(lm) {
+            Some(true) => println!("● {}{tag}: ON ({})", lm.name, lm.base_url),
+            Some(false) => println!("○ {}{tag}: OFF", lm.name),
+            None => println!("? {}{tag}: cannot check {}", lm.name, lm.base_url),
+        }
     }
     Ok(!ok as i32)
 }

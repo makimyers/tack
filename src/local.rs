@@ -17,18 +17,37 @@ pub const PROVIDER: &str = "tack-local";
 const SCRIPT_PREFIX: &str = "tack-model-";
 const SKILLS_SCRIPT_ID: &str = "tack-skills-tools";
 
-/// Adds the `tack-local` provider to pi's models.json and makes it pi's default.
-/// Returns true when either file changed. Other providers and settings stay.
-pub fn wire_pi(paths: &Paths, lm: &LocalModel) -> Result<bool> {
+/// Adds the `tack-local` provider (with every configured local model) to pi's models.json and
+/// makes the first model pi's default. Returns true when either file changed. Other providers and
+/// settings stay.
+pub fn wire_pi(paths: &Paths, models: &[&LocalModel]) -> Result<bool> {
+    let Some(first) = models.first() else {
+        return Ok(false);
+    };
     let dir = paths.config_dir(Harness::Pi);
+    let entries: Vec<Value> = models
+        .iter()
+        .map(|lm| {
+            let mut m = json!({
+                "id": lm.model,
+                "name": lm.name,
+                "contextWindow": lm.context,
+                "maxTokens": 16384
+            });
+            if lm.vision {
+                m["input"] = json!(["text", "image"]);
+            }
+            m
+        })
+        .collect();
     let provider = json!({
-        "baseUrl": lm.base_url,
+        "baseUrl": first.base_url,
         "api": "openai-completions",
         "apiKey": "local",
         "compat": {"supportsDeveloperRole": false, "supportsReasoningEffort": false},
-        "models": [{"id": lm.model, "name": lm.name, "contextWindow": lm.context, "maxTokens": 16384}]
+        "models": entries
     });
-    let models = edit(paths, &dir.join("models.json"), "pi-models.json", |o| {
+    let changed_models = edit(paths, &dir.join("models.json"), "pi-models.json", |o| {
         let providers = o
             .entry("providers")
             .or_insert_with(|| json!({}))
@@ -39,21 +58,22 @@ pub fn wire_pi(paths: &Paths, lm: &LocalModel) -> Result<bool> {
     })?;
     let settings = edit(paths, &dir.join("settings.json"), "pi-settings.json", |o| {
         o.insert("defaultProvider".into(), json!(PROVIDER));
-        o.insert("defaultModel".into(), json!(lm.model));
+        o.insert("defaultModel".into(), json!(first.model));
         Ok(())
     })?;
-    Ok(models || settings)
+    Ok(changed_models || settings)
 }
 
 /// Updates Tack's entries in T3 Code's scripts menu.
-pub fn wire_t3(paths: &Paths, has_local_model: bool) -> Result<bool> {
+/// With one local model: status / on / off. With multiple: status / one switch entry per model / off.
+pub fn wire_t3(paths: &Paths, models: &[&LocalModel]) -> Result<bool> {
     let tack = paths
         .tack_bin()
         .display()
         .to_string()
         .replace('\'', "'\\''");
     let mut ours = Vec::new();
-    if has_local_model {
+    if models.len() == 1 {
         ours.extend(
             [("status", "test"), ("on", "play"), ("off", "debug")].map(|(verb, icon)| {
                 json!({
@@ -65,6 +85,31 @@ pub fn wire_t3(paths: &Paths, has_local_model: bool) -> Result<bool> {
                 })
             }),
         );
+    } else if models.len() > 1 {
+        ours.push(json!({
+            "id": format!("{SCRIPT_PREFIX}status"),
+            "name": "Local model: status",
+            "command": format!("'{tack}' model status"),
+            "icon": "test",
+            "runOnWorktreeCreate": false
+        }));
+        for lm in models {
+            let slug = lm.slug();
+            ours.push(json!({
+                "id": format!("{SCRIPT_PREFIX}on-{slug}"),
+                "name": format!("Local model: {}", lm.menu_label()),
+                "command": format!("'{tack}' model on {slug}"),
+                "icon": "play",
+                "runOnWorktreeCreate": false
+            }));
+        }
+        ours.push(json!({
+            "id": format!("{SCRIPT_PREFIX}off"),
+            "name": "Local model: off",
+            "command": format!("'{tack}' model off"),
+            "icon": "debug",
+            "runOnWorktreeCreate": false
+        }));
     }
     ours.push(json!({
         "id": SKILLS_SCRIPT_ID,
@@ -87,6 +132,33 @@ pub fn wire_t3(paths: &Paths, has_local_model: bool) -> Result<bool> {
         scripts.extend(ours);
         Ok(())
     })
+}
+
+/// Finds a configured local model by slug, model id, or unique case-insensitive substring of name/label.
+pub fn find_model<'a>(models: &[&'a LocalModel], query: &str) -> Option<&'a LocalModel> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    if let Some(&m) = models
+        .iter()
+        .find(|m| m.slug().to_ascii_lowercase() == q || m.model.to_ascii_lowercase() == q)
+    {
+        return Some(m);
+    }
+    let matches: Vec<&LocalModel> = models
+        .iter()
+        .copied()
+        .filter(|m| {
+            m.name.to_ascii_lowercase().contains(&q)
+                || m.menu_label().to_ascii_lowercase().contains(&q)
+        })
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else {
+        None
+    }
 }
 
 /// `Some(true)` when the server lists the model, `Some(false)` when nothing answers or it serves
@@ -164,12 +236,15 @@ mod tests {
 
     fn model() -> LocalModel {
         LocalModel {
+            id: String::new(),
             name: "Qwen fast".into(),
+            label: String::new(),
             up: vec!["/bin/true".into()],
             down: vec![],
             base_url: "http://127.0.0.1:8080/v1".into(),
             model: "qwen-fast".into(),
             context: 131072,
+            vision: false,
         }
     }
 
@@ -187,7 +262,8 @@ mod tests {
         fs::write(pi.join("models.json"), mine).unwrap();
         fs::write(pi.join("settings.json"), r#"{"theme": "dark"}"#).unwrap();
 
-        assert!(wire_pi(&paths, &model()).unwrap());
+        let lm = model();
+        assert!(wire_pi(&paths, &[&lm]).unwrap());
         let m = json_at(&pi.join("models.json"));
         assert_eq!(m["providers"]["mine"]["baseUrl"], "x");
         assert_eq!(m["providers"][PROVIDER]["models"][0]["id"], "qwen-fast");
@@ -203,17 +279,74 @@ mod tests {
         assert_eq!(fs::read_to_string(&backup).unwrap(), mine);
 
         assert!(
-            !wire_pi(&paths, &model()).unwrap(),
+            !wire_pi(&paths, &[&lm]).unwrap(),
             "second run changes nothing"
         );
         assert_eq!(fs::read_to_string(&backup).unwrap(), mine);
     }
 
     #[test]
+    fn wires_multiple_models_with_vision_and_t3_switch_buttons() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::from_home(dir.path());
+        let mut a = model();
+        a.id = "avalon".into();
+        a.name = "Qwen3.8 Flash-Next · Avalon 256K".into();
+        a.model = "qwen3.8-flash-next-avalon".into();
+        a.vision = true;
+        let mut b = model();
+        b.id = "brilliance".into();
+        b.name = "Qwen3.8 Flash-Next · Brilliance 128K (uncensored)".into();
+        b.label = "Brilliance (uncensored)".into();
+        b.model = "qwen3.8-flash-next-iq3_s".into();
+        b.vision = true;
+
+        assert!(wire_pi(&paths, &[&a, &b]).unwrap());
+        let pi = paths.config_dir(Harness::Pi).to_path_buf();
+        let m = json_at(&pi.join("models.json"));
+        let list = m["providers"][PROVIDER]["models"].as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["id"], "qwen3.8-flash-next-avalon");
+        assert_eq!(list[0]["input"], json!(["text", "image"]));
+        assert_eq!(list[1]["id"], "qwen3.8-flash-next-iq3_s");
+        assert_eq!(list[1]["input"], json!(["text", "image"]));
+        assert_eq!(
+            json_at(&pi.join("settings.json"))["defaultModel"],
+            "qwen3.8-flash-next-avalon"
+        );
+
+        assert!(wire_t3(&paths, &[&a, &b]).unwrap());
+        let s = json_at(&paths.t3_settings());
+        let scripts = s["defaultProjectScripts"].as_array().unwrap();
+        let ids: Vec<_> = scripts.iter().map(|v| v["id"].as_str().unwrap()).collect();
+        assert_eq!(
+            ids,
+            [
+                "tack-model-status",
+                "tack-model-on-avalon",
+                "tack-model-on-brilliance",
+                "tack-model-off",
+                "tack-skills-tools"
+            ]
+        );
+        assert_eq!(scripts[1]["name"], "Local model: Avalon 256K");
+        assert!(scripts[1]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("/bin/tack' model on avalon"));
+        assert_eq!(scripts[2]["name"], "Local model: Brilliance (uncensored)");
+        assert!(scripts[2]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with("/bin/tack' model on brilliance"));
+    }
+
+    #[test]
     fn creates_missing_files_and_refuses_a_non_object() {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::from_home(dir.path());
-        assert!(wire_pi(&paths, &model()).unwrap());
+        let lm = model();
+        assert!(wire_pi(&paths, &[&lm]).unwrap());
         let pi = paths.config_dir(Harness::Pi).to_path_buf();
         assert_eq!(
             json_at(&pi.join("settings.json"))["defaultModel"],
@@ -221,7 +354,7 @@ mod tests {
         );
 
         fs::write(pi.join("models.json"), "[]").unwrap();
-        let err = wire_pi(&paths, &model()).unwrap_err().to_string();
+        let err = wire_pi(&paths, &[&lm]).unwrap_err().to_string();
         assert!(err.contains("not a JSON object; left alone"), "{err}");
         assert_eq!(fs::read_to_string(pi.join("models.json")).unwrap(), "[]");
     }
@@ -234,7 +367,8 @@ mod tests {
         let mine = r#"{"defaultProjectScripts": [{"id": "dev", "name": "Dev", "command": "npm run dev", "icon": "play", "runOnWorktreeCreate": false}]}"#;
         fs::write(paths.t3_settings(), mine).unwrap();
 
-        assert!(wire_t3(&paths, true).unwrap());
+        let lm = model();
+        assert!(wire_t3(&paths, &[&lm]).unwrap());
         let s = json_at(&paths.t3_settings());
         let ids: Vec<_> = s["defaultProjectScripts"]
             .as_array()
@@ -265,10 +399,10 @@ mod tests {
             .unwrap()
             .ends_with("/bin/tack' list"));
         assert!(
-            !wire_t3(&paths, true).unwrap(),
+            !wire_t3(&paths, &[&lm]).unwrap(),
             "second run changes nothing"
         );
-        assert!(wire_t3(&paths, false).unwrap());
+        assert!(wire_t3(&paths, &[]).unwrap());
         assert_eq!(
             json_at(&paths.t3_settings())["defaultProjectScripts"][1],
             *skills

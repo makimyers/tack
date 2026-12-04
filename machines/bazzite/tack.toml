@@ -1,11 +1,26 @@
 # This machine's own tack settings, layered on top of the shipped catalogue.
 
-# The one local model pi uses. `tack install` makes it pi's default; `tack open`T3 Code's scripts menu switches it (Local model: on / off / status).
-# Qwen3.8 Flash-Next, Avalon long: 256K context, up to 4 speculative draft tokens (fork-avalon, 2026-11-24).
-[local_model]
+# Switchable local models for pi and T3 Code's scripts menu (first is pi's default).
+# Switched via Model Deck's headless CLI so switching stops the old model cleanly and keeps the tray icon in sync.
+
+[[local_models]]
+id = "avalon"
 name = "Qwen3.8 Flash-Next · Avalon 256K"
-up = ["/var/home/maki/Projects/fork-avalon/local/avalon-long", "up"]
-down = ["/var/home/maki/Projects/fork-avalon/local/avalon-long", "down"]
+label = "Avalon 256K"
+up = ["/var/home/maki/Projects/tool-model-deck/bin/model-deck", "up", "avalon"]
+down = ["/var/home/maki/Projects/tool-model-deck/bin/model-deck", "down"]
 base_url = "http://127.0.0.1:8080/v1"
 model = "qwen3.8-flash-next-avalon"
 context = 262144
+vision = true
+
+[[local_models]]
+id = "brilliance"
+name = "Qwen3.8 Flash-Next · Brilliance 128K (uncensored)"
+label = "Brilliance (uncensored)"
+up = ["/var/home/maki/Projects/tool-model-deck/bin/model-deck", "up", "strata"]
+down = ["/var/home/maki/Projects/tool-model-deck/bin/model-deck", "down"]
+base_url = "http://127.0.0.1:8080/v1"
+model = "qwen3.8-flash-next-iq3_s"
+context = 131072
+vision = true

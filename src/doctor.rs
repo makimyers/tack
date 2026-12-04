@@ -134,8 +134,9 @@ pub fn run(paths: &Paths, m: &Manifest, state: &State) -> Vec<Check> {
     });
     let local = paths.local_bin().join("tack");
     out.push(link_check(paths, "tack link", &local, |t| t == bin));
-    if let Some(lm) = &m.local_model {
-        out.push(local_model_check(paths, lm));
+    let local_models = m.all_local_models();
+    if !local_models.is_empty() {
+        out.push(local_model_check(paths, &local_models));
     }
     let dependency_script = paths.tack.join("bin/check-dependencies");
     if dependency_script.symlink_metadata().is_ok() {
@@ -298,31 +299,55 @@ pub fn print(checks: &[Check]) {
     );
 }
 
-fn local_model_check(paths: &Paths, lm: &manifest::LocalModel) -> Check {
+fn local_model_check(paths: &Paths, models: &[&manifest::LocalModel]) -> Check {
     let name = "local model";
     let user = tilde(&paths.home, &paths.user_manifest());
-    let prog = Path::new(&lm.up[0]);
-    if prog.is_absolute() && !prog.is_file()
-        || !prog.is_absolute() && run::which(&lm.up[0]).is_none()
-    {
-        return check(
-            Status::Fail,
-            name,
-            format!("{} is missing", lm.up[0]),
-            format!("fix `up` in {user}"),
-        );
+    for lm in models {
+        let prog = Path::new(&lm.up[0]);
+        if prog.is_absolute() && !prog.is_file()
+            || !prog.is_absolute() && run::which(&lm.up[0]).is_none()
+        {
+            return check(
+                Status::Fail,
+                name,
+                format!("{} is missing", lm.up[0]),
+                format!("fix `up` in {user}"),
+            );
+        }
     }
+    let first = models[0];
     let settings = claude::read(&paths.config_dir(Harness::Pi).join("settings.json"));
     let default = settings.ok().flatten().is_some_and(|s| {
-        s["defaultProvider"] == crate::local::PROVIDER && s["defaultModel"] == lm.model.as_str()
+        s["defaultProvider"] == crate::local::PROVIDER && s["defaultModel"] == first.model.as_str()
     });
-    if default {
-        ok(name, format!("{} is pi's default", lm.name))
+    let pi_models = claude::read(&paths.config_dir(Harness::Pi).join("models.json"));
+    let all_wired = pi_models.ok().flatten().is_some_and(|m| {
+        m["providers"][crate::local::PROVIDER]["models"]
+            .as_array()
+            .is_some_and(|arr| {
+                models
+                    .iter()
+                    .all(|lm| arr.iter().any(|v| v["id"] == lm.model.as_str()))
+            })
+    });
+    if default && all_wired {
+        if models.len() == 1 {
+            ok(name, format!("{} is pi's default", first.name))
+        } else {
+            ok(
+                name,
+                format!(
+                    "{} local models wired (default: {})",
+                    models.len(),
+                    first.name
+                ),
+            )
+        }
     } else {
         check(
             Status::Warn,
             name,
-            format!("pi's default model is not {}", lm.name),
+            format!("pi's local models do not match {user}"),
             "tack install".into(),
         )
     }
