@@ -71,7 +71,7 @@ fetch_repo() {
 }
 
 check_weights() {
-  model_dir=${AVALON_MODEL_DIR:-$HOME/Avalon-models/Qwen3.8-Flash-Next-Avalon-GGUF}
+  model_dir=${AVALON_MODEL_DIR:-$HOME/Avalon-models/Qwen4-35B-A3B-GGUF}
   problem=
   while read -r bytes hash file; do
     if [ "$(stat -Lc %s -- "$model_dir/$file" 2>/dev/null || true)" != "$bytes" ]; then

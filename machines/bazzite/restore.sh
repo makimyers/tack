@@ -55,9 +55,8 @@ If the machine is fresh, finish the host and model setup:
   2. Build the ROCm SDK and Avalon if tack doctor flags them:
      cd ~/Projects/fork-strata && sh setup.sh
      ~/Projects/fork-avalon/local/build.sh
-  3. Download the pinned Avalon weights if tack doctor flags them (~90 GiB):
-     uvx --from 'huggingface_hub[hf_xet]' hf download $AVALON_MODEL --revision $AVALON_REVISION --local-dir ~/Avalon-models/Qwen3.8-Flash-Next-Avalon-GGUF --include '*.gguf'
-     uvx --from 'huggingface_hub[hf_xet]' hf download $AVALON_PROJECTOR mmproj-Qwen3.8-Flash-Next-BF16.gguf --revision $AVALON_PROJECTOR_REVISION --local-dir ~/Avalon-models/Qwen3.8-Flash-Next-Avalon-GGUF
+  3. Download the pinned Qwen4 Q8_0 weights if tack doctor flags them (~57 GiB):
+     uvx --from 'huggingface_hub[hf_xet]' hf download $AVALON_MODEL --revision $AVALON_REVISION --local-dir ~/Avalon-models/Qwen4-35B-A3B-GGUF --include 'Q8_0/*' mmproj-BF16.gguf
   4. Install Godot 4.7.2 (Flathub org.godotengine.Godot), then open game-brilliant/game.
      Configure Claude Code from the Godot AI panel if you use that integration.
 EOF
