@@ -175,7 +175,7 @@ marker rely on `wired` alone. A marker that is absolute or contains `..` fails m
 
 ### 3.4 The catalogue (what ships)
 
-On by default: `guard`, `rules`, `goal-loop`, `onboard`, `wrap`, `capture`, `breakdown`,
+On by default: `guard`, `rules`, `goal-loop`, `ticket`, `onboard`, `wrap`, `capture`, `breakdown`,
 `multitree`, `i-have-adhd`, the default members of the `mattpocock` group, `rtk`.
 Claude Code only, on: `one-thing`, `security-audit`, the `superpowers` group (pi:
 `tack on superpowers --pi`).

@@ -25,7 +25,11 @@ The old roadmap module (`roadmap-status`, `roadmap-ready`, `roadmap-serve`, Node
 page) is not carried. Its config `tools/roadmap/roadmap.config.json` is no longer read: the repo comes
 from `gh repo view`, the epic label is `epic`, the Next file is `docs/roadmap/next.json`.
 
-**goal-loop**: unchanged.
+**goal-loop**: task lists only; it sends a single ticket to `/ticket`.
+
+**ticket** (new, 5 Dec 2026): `/ticket <ticket> [check: <cmd>] [worker: <agent> <model>]`, plus
+`status`, `resume`, `diff`, `clean`. It runs `tack loop` (`src/ticket.rs`); in pi it is `/skill:ticket`.
+On for Claude Code, pi and Antigravity.
 
 **onboard**
 - `R` from `gh repo view` only; dropped `B=$ULT_HOME/bin` and the `node -p` config read.
