@@ -709,6 +709,16 @@ default = ["claude", "agy"]
 group = ""
 
 [[skill]]
+name = "last30days"
+description = "Recent Reddit, X, HN and YouTube talk on a topic"
+source = "https://github.com/mvanhorn/last30days-skill"
+path = "skills/last30days"
+rev = "f9dadcaf1797cf5ed38f2c1eb50841f37c2d46c7"
+harnesses = ["claude"]
+default = ["claude"]
+group = ""
+
+[[skill]]
 name = "impeccable"
 description = "Designs, critiques and polishes frontend UI"
 source = "https://github.com/pbakaus/impeccable"
