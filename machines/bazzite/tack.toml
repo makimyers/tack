@@ -27,8 +27,8 @@ vision = true
 
 [[local_models]]
 id = "qwen4"
-name = "Qwen4 35B-A3B · Avalon 256K"
-label = "Qwen4 35B 256K"
+name = "Qwen4 35B-A3B Q8_0 · Avalon 256K"
+label = "Qwen4 Q8 256K"
 up = ["/var/home/maki/Projects/tool-model-deck/bin/model-deck", "up", "qwen4"]
 down = ["/var/home/maki/Projects/tool-model-deck/bin/model-deck", "down"]
 base_url = "http://127.0.0.1:8080/v1"
