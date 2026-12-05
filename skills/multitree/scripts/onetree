@@ -11,6 +11,10 @@
 #   ONETREE_BRANCH=name       branch name instead of a random one
 #   ONETREE_NO_LAND=1         do not squash-merge or clean up; leave branch + worktree for a caller
 #   ONETREE_PORT=8101         exported as PORT inside the worktree (parallel runs need distinct ports)
+#   ONETREE_GATE="cmd"        run cmd in the worktree after the agent, also with ONETREE_NO_LAND; land
+#                             only if it exits 0. GATE FAILED keeps the work and exits 1.
+# A run whose ONETREE_BRANCH already exists resumes that branch in its worktree instead of failing.
+# For one verified ticket with repair and resume, prefer `tack loop` (see the goal-loop skill).
 set -euo pipefail
 
 task="${1:?usage: onetree \"task description\"}"
@@ -92,6 +96,18 @@ land() {
     git -C "$dir" commit -qm "wip: $task"
   fi
 
+  # The gate runs before the hold-for-review exit too: a held candidate must still be checked.
+  if [ -n "${ONETREE_GATE:-}" ]; then
+    if ! (cd "$dir" && sh -c "$ONETREE_GATE"); then
+      echo "onetree: GATE FAILED. work kept on $branch at $dir"
+      echo "onetree: retry in the same worktree with: ONETREE_BRANCH=$branch onetree \"<task>\""
+      exit 1
+    fi
+    git -C "$dir" add -A
+    git -C "$dir" diff --cached --quiet || git -C "$dir" commit -qm "chore: files the gate wrote"
+    echo "onetree: GATE PASSED"
+  fi
+
   if [ -n "${ONETREE_NO_LAND:-}" ]; then
     echo "onetree: ONETREE_NO_LAND set. work committed on $branch at $dir (caller lands it)"
     return 0
@@ -133,7 +149,16 @@ land() {
 # Worktrees live inside the repo; keep them out of `git status` without touching .gitignore.
 grep -qxF '/.worktrees/' "$root/.git/info/exclude" 2>/dev/null || echo '/.worktrees/' >>"$root/.git/info/exclude"
 
-git -C "$root" worktree add -b "$branch" "$dir" HEAD >/dev/null
+# An existing branch is a retry: reuse its worktree (or check it out again) instead of failing on
+# the name, so an immediate retry continues the same work.
+if [ -d "$dir" ] && [ "$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null)" = "$branch" ]; then
+  echo "onetree: resuming $branch in $dir"
+elif git -C "$root" rev-parse --verify -q "refs/heads/$branch" >/dev/null; then
+  git -C "$root" worktree add "$dir" "$branch" >/dev/null
+  echo "onetree: resuming $branch (worktree re-created)"
+else
+  git -C "$root" worktree add -b "$branch" "$dir" HEAD >/dev/null
+fi
 # node_modules is gitignored, so a fresh worktree has none. Symlink it rather than
 # installing: the gates need it and an install per worktree is minutes of nothing.
 if [ -d "$root/node_modules" ] && [ ! -e "$dir/node_modules" ]; then

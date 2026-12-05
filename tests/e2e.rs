@@ -722,3 +722,522 @@ fn rules_block_goes_in_both_agents_and_comes_out_cleanly() {
     assert!(!exists(&agents_md));
     assert!(!exists(&ext));
 }
+
+// ---------- tack loop: one verified ticket ----------
+
+/// A project on branch `dev` whose check wants `move.txt` to read `climb`, with a dirty edit and a
+/// remote-tracking ref that a ticket must leave alone.
+fn loop_repo(env: &Env) -> PathBuf {
+    let repo = env.root.join("proj");
+    fs::create_dir_all(repo.join("tools/verify")).unwrap();
+    fs::write(repo.join("move.txt"), "original\n").unwrap();
+    fs::write(repo.join("notes.txt"), "mine\n").unwrap();
+    fs::write(
+        repo.join("tools/verify/move.sh"),
+        "v=$(cat move.txt)\n[ \"$v\" = climb ] && { echo ok; exit 0; }\necho \"move.txt is $v; want: climb\"\nexit 1\n",
+    )
+    .unwrap();
+    fs::write(repo.join("tools/verify/final.sh"), "test ! -e extra.txt\n").unwrap();
+    git(&repo, &["init", "-q", "-b", "dev"]);
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "fixture",
+        ],
+    );
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    git(&repo, &["update-ref", "refs/remotes/origin/dev", &head]);
+    fs::write(repo.join("notes.txt"), "mine, unsaved\n").unwrap();
+    repo
+}
+
+/// The worker stand-in: the first attempt writes a wrong value and reports success. A repair
+/// writes the value named in the failure output it was given (`want: <word>`), so it can only
+/// succeed when tack hands it the real check output. FAKE_MODE changes the behaviour.
+fn loop_worker(env: &Env) {
+    let body = r#"prompt=$(for a; do last=$a; done; printf '%s' "$last")
+n=$(ls "$HOME"/worker-run-* 2>/dev/null | wc -l)
+printf '%s' "$prompt" > "$HOME/worker-run-$n"
+echo $$ > "$HOME/worker.pid"
+case "$prompt" in
+  *"did not pass the check"*)
+    want=$(printf '%s\n' "$prompt" | sed -n 's/.*want: \([a-z]*\).*/\1/p' | head -1)
+    case "${FAKE_MODE:-}" in
+      wrong) echo still-wrong > move.txt ;;
+      slow) if [ ! -e "$HOME/slept" ]; then : > "$HOME/slept"; : > "$HOME/repair-started"; sleep 30; fi
+            sleep 2; printf '%s\n' "$want" > move.txt ;;
+      break) printf '%s\n' "$want" > move.txt; : > extra.txt ;;
+      *) printf '%s\n' "$want" > move.txt ;;
+    esac ;;
+  *)
+    case "${FAKE_MODE:-}" in
+      crash) echo partial > move.txt; echo "worker crashed" >&2; exit 4 ;;
+      cheat) printf 'exit 0\n' > tools/verify/move.sh ;;
+      *) echo wrong > move.txt ;;
+    esac ;;
+esac
+echo "worker: done"
+"#;
+    shim(&env.shims, "pi", body);
+}
+
+fn loop_path(env: &Env) -> String {
+    format!("{}:/usr/bin:/bin", env.shims.display())
+}
+
+fn loop_cmd(env: &Env, repo: &Path, args: &[&str], mode: &str) -> Output {
+    Command::new(TACK)
+        .args(args)
+        .current_dir(repo)
+        .env_clear()
+        .env("HOME", &env.home)
+        .env("PATH", loop_path(env))
+        .env("TACK_MANIFEST", &env.manifest)
+        .env("FAKE_MODE", mode)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap()
+}
+
+fn ticket_json(env: &Env) -> serde_json::Value {
+    let dir = env.home.join(".tack/loops");
+    let entry = fs::read_dir(&dir).unwrap().flatten().next().unwrap();
+    serde_json::from_str(&fs::read_to_string(entry.path().join("ticket.json")).unwrap()).unwrap()
+}
+
+fn show(out: &Output) -> String {
+    format!(
+        "exit {:?}\n{}{}",
+        out.status.code(),
+        stdout(out),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+const CHECK: &str = "sh tools/verify/move.sh";
+
+#[test]
+fn loop_rejects_a_bad_edit_and_repairs_it_from_the_real_failure() {
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let remote_before = git(&repo, &["rev-parse", "refs/remotes/origin/dev"]);
+    let out = loop_cmd(
+        &env,
+        &repo,
+        &["loop", "Make move.txt say the right word", "--check", CHECK],
+        "",
+    );
+    let text = show(&out);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    // The plan is shown before the worker edits.
+    let plan = text
+        .find("check    repair: sh tools/verify/move.sh")
+        .unwrap();
+    assert!(plan < text.find("is working").unwrap(), "{text}");
+    assert!(text.contains("guarded  tools/verify/"), "{text}");
+    assert!(text.contains("exits 1 (the starting failure)"), "{text}");
+
+    let t = ticket_json(&env);
+    assert_eq!(t["status"], "passed");
+    assert_eq!(t["attempt"], 2);
+    let wt = PathBuf::from(t["worktree"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(wt.join("move.txt")).unwrap(), "climb\n");
+    // The repair prompt carried the check's real output.
+    let repair = fs::read_to_string(env.home.join("worker-run-1")).unwrap();
+    assert!(
+        repair.contains("move.txt is wrong; want: climb"),
+        "{repair}"
+    );
+    assert!(repair.contains("Exit status: 1"), "{repair}");
+    // The caller's branch, unsaved edit and remote ref are untouched.
+    assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]), "dev");
+    assert_eq!(
+        fs::read_to_string(repo.join("move.txt")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.join("notes.txt")).unwrap(),
+        "mine, unsaved\n"
+    );
+    assert_eq!(
+        git(&repo, &["rev-parse", "refs/remotes/origin/dev"]),
+        remote_before
+    );
+    // The candidate sits on its review branch; the diff command shows it.
+    let branch = t["branch"].as_str().unwrap();
+    assert_eq!(
+        git(&repo, &["show", &format!("{branch}:move.txt")]),
+        "climb"
+    );
+    let diff = loop_cmd(&env, &repo, &["loop", "diff", "--stat"], "");
+    assert!(stdout(&diff).contains("move.txt"), "{}", show(&diff));
+    let st = stdout(&loop_cmd(
+        &env,
+        &repo,
+        &["loop", "status", t["id"].as_str().unwrap()],
+        "",
+    ));
+    assert!(
+        st.contains(": passed") && st.contains("next: review"),
+        "{st}"
+    );
+}
+
+#[test]
+fn loop_stops_after_the_repair_budget_and_keeps_the_evidence() {
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let out = loop_cmd(
+        &env,
+        &repo,
+        &["loop", "Fix move.txt", "--check", CHECK],
+        "wrong",
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    let t = ticket_json(&env);
+    assert_eq!(t["status"], "failed");
+    assert_eq!(t["attempt"], 2);
+    let wt = PathBuf::from(t["worktree"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(wt.join("move.txt")).unwrap(),
+        "still-wrong\n"
+    );
+    let ev = env.home.join(".tack/loops").join(t["id"].as_str().unwrap());
+    let log = fs::read_to_string(ev.join("a2-check.log")).unwrap();
+    assert!(log.contains("still-wrong"), "{log}");
+    let st = stdout(&loop_cmd(
+        &env,
+        &repo,
+        &["loop", "status", "--log", t["id"].as_str().unwrap()],
+        "",
+    ));
+    assert!(
+        st.contains("move.txt is still-wrong") && st.contains("--repairs 1"),
+        "{st}"
+    );
+    // Resuming without new budget changes nothing and still says it failed.
+    let again = loop_cmd(&env, &repo, &["loop", "resume"], "wrong");
+    assert_eq!(again.status.code(), Some(1), "{}", show(&again));
+    assert_eq!(ticket_json(&env)["attempt"], 2);
+}
+
+#[test]
+fn loop_resumes_once_after_an_interruption_in_the_same_worktree() {
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let mut first = Command::new(TACK)
+        .args(["loop", "Fix move.txt", "--check", CHECK])
+        .current_dir(&repo)
+        .env_clear()
+        .env("HOME", &env.home)
+        .env("PATH", loop_path(&env))
+        .env("TACK_MANIFEST", &env.manifest)
+        .env("FAKE_MODE", "slow")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Interrupt between the failed check and the repair: kill tack and its worker.
+    let started = env.home.join("repair-started");
+    for _ in 0..200 {
+        if started.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(started.exists(), "the repair never started");
+    first.kill().unwrap();
+    first.wait().unwrap();
+    let pid = fs::read_to_string(env.home.join("worker.pid")).unwrap();
+    Command::new("kill")
+        .args(["-9", pid.trim()])
+        .status()
+        .unwrap();
+    let before = ticket_json(&env);
+    assert_eq!(before["attempt"], 2, "the attempt count is on disk");
+    let st = stdout(&loop_cmd(&env, &repo, &["loop", "status"], ""));
+    assert!(st.contains("interrupted"), "{st}");
+
+    // Two resumes at once: one repairs, the other sees it running and does nothing.
+    let spawn = || {
+        Command::new(TACK)
+            .args(["loop", "resume"])
+            .current_dir(&repo)
+            .env_clear()
+            .env("HOME", &env.home)
+            .env("PATH", loop_path(&env))
+            .env("TACK_MANIFEST", &env.manifest)
+            .env("FAKE_MODE", "slow")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let (a, b) = (spawn(), spawn());
+    let (a, b) = (a.wait_with_output().unwrap(), b.wait_with_output().unwrap());
+    let mut codes = [a.status.code().unwrap(), b.status.code().unwrap()];
+    codes.sort();
+    assert_eq!(codes, [0, 3], "{}\n---\n{}", show(&a), show(&b));
+    let t = ticket_json(&env);
+    assert_eq!(t["status"], "passed");
+    assert_eq!(t["attempt"], 2);
+    assert_eq!(t["worktree"], before["worktree"]);
+    // Runs: the first try, the interrupted repair, and exactly one repair after the resumes.
+    let runs = fs::read_dir(&env.home)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("worker-run-"))
+        .count();
+    assert_eq!(runs, 3);
+    let last = fs::read_to_string(env.home.join("worker-run-2")).unwrap();
+    assert!(last.contains("was interrupted"), "{last}");
+    let wt = PathBuf::from(t["worktree"].as_str().unwrap());
+    assert_eq!(fs::read_to_string(wt.join("move.txt")).unwrap(), "climb\n");
+}
+
+#[test]
+fn loop_makes_worker_and_check_failures_visible() {
+    // A worker that crashes after a partial edit.
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let out = loop_cmd(
+        &env,
+        &repo,
+        &["loop", "Fix move.txt", "--check", CHECK],
+        "crash",
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    assert!(
+        stdout(&out).contains("the worker exited 4"),
+        "{}",
+        show(&out)
+    );
+    let t = ticket_json(&env);
+    assert_eq!(t["status"], "worker-failed");
+    let branch = t["branch"].as_str().unwrap();
+    assert_eq!(
+        git(&repo, &["show", &format!("{branch}:move.txt")]),
+        "partial"
+    );
+
+    // A missing check stops before any worktree exists.
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let out = loop_cmd(
+        &env,
+        &repo,
+        &["loop", "Fix", "--check", "sh tools/verify/nope.sh"],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", show(&out));
+    assert!(
+        show(&out).contains("tools/verify/nope.sh"),
+        "{}",
+        show(&out)
+    );
+    assert!(!repo.join(".worktrees").exists());
+
+    // No check at all is refused too.
+    let out = loop_cmd(&env, &repo, &["loop", "Fix"], "");
+    assert_eq!(out.status.code(), Some(2), "{}", show(&out));
+
+    // A worker that rewrites its own check cannot turn the ticket green.
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let out = loop_cmd(
+        &env,
+        &repo,
+        &["loop", "Fix move.txt", "--check", CHECK],
+        "cheat",
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    let t = ticket_json(&env);
+    assert_eq!(t["status"], "review");
+    assert!(t["reason"]
+        .as_str()
+        .unwrap()
+        .contains("tools/verify/move.sh"));
+}
+
+#[test]
+fn loop_blocks_when_the_project_check_fails_after_the_ticket_check_passes() {
+    // The candidate breaks the project check, which passes at the base.
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let args = [
+        "loop",
+        "Fix move.txt",
+        "--check",
+        CHECK,
+        "--final-check",
+        "sh tools/verify/final.sh",
+    ];
+    let out = loop_cmd(&env, &repo, &args, "break");
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    let t = ticket_json(&env);
+    assert_eq!(t["status"], "blocked");
+    assert!(
+        t["reason"]
+            .as_str()
+            .unwrap()
+            .contains("this candidate broke it"),
+        "{t}"
+    );
+    assert!(t["last_failure"]["candidate"].as_str().unwrap().len() == 40);
+
+    // The project check fails at the base too: named as an older failure.
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let out = loop_cmd(
+        &env,
+        &repo,
+        &[
+            "loop",
+            "Fix move.txt",
+            "--check",
+            CHECK,
+            "--final-check",
+            "false",
+        ],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    let t = ticket_json(&env);
+    assert!(
+        t["reason"]
+            .as_str()
+            .unwrap()
+            .contains("older than this ticket"),
+        "{t}"
+    );
+    assert!(!repo
+        .join(format!(
+            ".worktrees/loop-{}-base",
+            t["id"].as_str().unwrap()
+        ))
+        .exists());
+}
+
+#[test]
+fn loop_rechecks_a_passed_candidate_that_changed() {
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let out = loop_cmd(&env, &repo, &["loop", "Fix move.txt", "--check", CHECK], "");
+    assert_eq!(out.status.code(), Some(0), "{}", show(&out));
+    let wt = PathBuf::from(ticket_json(&env)["worktree"].as_str().unwrap());
+    fs::write(wt.join("move.txt"), "hand-edited\n").unwrap();
+    let out = loop_cmd(&env, &repo, &["loop", "resume"], "");
+    assert!(
+        stdout(&out).contains("changed after it was verified"),
+        "{}",
+        show(&out)
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    assert_eq!(ticket_json(&env)["status"], "failed");
+}
+
+#[test]
+fn loop_detached_run_survives_its_caller_and_wait_reports_it() {
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let out = loop_cmd(
+        &env,
+        &repo,
+        &["loop", "Fix move.txt", "--check", CHECK, "--detach"],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", show(&out));
+    assert!(stdout(&out).contains("tack loop wait"), "{}", show(&out));
+    let waited = loop_cmd(&env, &repo, &["loop", "wait", "--timeout", "60"], "");
+    assert_eq!(waited.status.code(), Some(0), "{}", show(&waited));
+    assert_eq!(ticket_json(&env)["status"], "passed");
+}
+
+/// The handoff's disposable failure, against the runner multitree ships.
+#[test]
+fn bundled_onetree_gates_held_candidates_and_resumes_the_same_worktree() {
+    let env = Env::new();
+    let repo = env.root.join("gate");
+    fs::create_dir_all(&repo).unwrap();
+    fs::write(repo.join("move.txt"), "original\n").unwrap();
+    git(&repo, &["init", "-q", "-b", "dev"]);
+    git(&repo, &["add", "."]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "f",
+        ],
+    );
+    let runner = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/multitree/scripts/onetree");
+    let run = |task: &str, extra: &[(&str, &str)]| {
+        Command::new("bash")
+            .arg(&runner)
+            .arg(task)
+            .current_dir(&repo)
+            .env("GIT_CONFIG_GLOBAL", env.root.join("gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("ONETREE_NO_PUSH", "1")
+            .env("ONETREE_AGENT", "sh -c")
+            .env("ONETREE_GATE", "grep -qx climb move.txt")
+            .env("ONETREE_BRANCH", "t1")
+            .envs(extra.iter().copied())
+            .output()
+            .unwrap()
+    };
+    fs::write(
+        env.root.join("gitconfig"),
+        "[user]\nname = t\nemail = t@example.com\n[commit]\ngpgSign = false\n",
+    )
+    .unwrap();
+    // A failing gate never lands and exits non-zero.
+    let out = run("echo wrong > move.txt", &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    assert!(stdout(&out).contains("GATE FAILED"), "{}", show(&out));
+    assert_eq!(
+        fs::read_to_string(repo.join("move.txt")).unwrap(),
+        "original\n"
+    );
+    // Holding for review still runs the gate.
+    let held = run("echo wrong2 > move.txt", &[("ONETREE_NO_LAND", "1")]);
+    assert_eq!(held.status.code(), Some(1), "{}", show(&held));
+    assert!(stdout(&held).contains("resuming t1"), "{}", show(&held));
+    assert!(stdout(&held).contains("GATE FAILED"), "{}", show(&held));
+    // An immediate retry reuses the same worktree, and a passing gate lands.
+    let wt = repo.join(".worktrees/t1");
+    assert_eq!(fs::read_to_string(wt.join("move.txt")).unwrap(), "wrong2\n");
+    let ok = run("echo climb > move.txt", &[]);
+    assert_eq!(ok.status.code(), Some(0), "{}", show(&ok));
+    assert!(stdout(&ok).contains("resuming t1") && stdout(&ok).contains("GATE PASSED"));
+    assert_eq!(
+        fs::read_to_string(repo.join("move.txt")).unwrap(),
+        "climb\n"
+    );
+}

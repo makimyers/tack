@@ -70,6 +70,44 @@ doctor: 56 ok, 1 warn, 2 fail
 
 `tack open` starts T3 Code.
 
+## One verified ticket: `tack loop`
+
+`tack loop` takes one ticket to a change that passed its check, without trusting the model's word.
+It cuts a worktree, runs a worker (pi, Claude Code or Antigravity), runs the check itself, sends the
+real failure output back for one repair, and leaves the result on a `loop/<id>` branch for you.
+
+From a chat (T3 Code, any of the three agents), say:
+
+> Loop this ticket: `<the ticket text or a file>`. Check: `<command>`. Worker: pi with qwen4.
+
+The `goal-loop` skill turns that into the commands below. From a terminal, in the project:
+
+```
+tack loop ticket.md --agent pi --model qwen4 --check "tools/verify/stamina.sh"   # start; shows worker, model, checks first
+tack loop ticket.md --agent claude --model sonnet --check "..." --detach          # background; survives closing the chat
+tack loop wait <id> --timeout 500      # wait for a background run (exit 0 passed, 1 stopped, 3 still running)
+tack loop status                       # every ticket; `tack loop status <id> --log` for the failing output
+tack loop resume <id>                  # after a closed chat, a stop or a crash: same worktree, same attempt count
+tack loop diff <id>                    # the change from the base, for review
+```
+
+- **Worker and model:** `--agent pi|claude|agy` (default pi). `--model` is a local model id for pi
+  (`qwen4`, from `tack model status`) or the harness's own model name (`sonnet`, `claude-sonnet-5-5-low`).
+  A local model that is off stops the ticket before any edit, with the `tack model on` fix.
+- **Checks:** `--check` is the ticket's check, used for repair. The project check runs last on its own:
+  `game-studio.json`'s `verify`, else `./verify.sh`, or `--final-check`. No check, or one that does
+  not exist at the base, stops before any edit. Each check is run on the base first, so the starting
+  failure is on record.
+- **Outcomes:** `passed`; `failed` (still red after the repair: the work stays, `--repairs 1` on resume
+  grants one more); `blocked` (the ticket check passed but the project check failed; it says whether it
+  also fails at the base); `review` (the worker edited the check or its expected results);
+  `worker-failed`; `interrupted`.
+- **Where things are:** the worktree is `<project>/.worktrees/loop-<id>` on branch `loop/<id>`; the
+  prompts, worker logs and check logs are in `~/.tack/loops/<id>/`, which agents cannot write. tack never
+  merges or pushes.
+- **Antigravity** asks before running `tack` outside its sandbox; allow it once (or add
+  `command(tack)` to its permissions) so a chat can start tickets.
+
 ## On by default
 
 - Both agents: `guard`, `rules`, `goal-loop`, `onboard`, `wrap`, `capture`, `breakdown`,

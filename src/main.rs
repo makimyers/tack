@@ -13,6 +13,7 @@ mod run;
 mod state;
 mod store;
 mod t3;
+mod ticket;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -72,12 +73,101 @@ enum Cmd {
         /// Model id or name (when more than one local model is configured)
         target: Option<String>,
     },
+    /// Run one ticket to a verified change: worker, independent check, one repair, resume, review
+    Loop(Box<LoopArgs>),
     /// Remove everything tack created (pi, T3 Code and Claude Code stay)
     Uninstall,
     #[command(hide = true)]
     Guard {
         #[arg(long, value_parser = ["claude", "pi", "agy"])]
         harness: String,
+    },
+}
+
+#[derive(clap::Args)]
+#[command(
+    args_conflicts_with_subcommands = true,
+    after_help = "Examples:\n  tack loop ticket.md --agent pi --model qwen4 --check 'tools/verify/stamina.sh'\n  \
+                  tack loop status            (all tickets; add an id for one)\n  \
+                  tack loop resume <id>       (after a closed chat or a stop)\n  \
+                  tack loop diff <id>         (the change, ready for review)"
+)]
+struct LoopArgs {
+    #[command(subcommand)]
+    sub: Option<LoopCmd>,
+    /// The ticket: a file (brief.md) or the ticket text itself
+    brief: Option<String>,
+    /// Worker harness: pi, claude or agy
+    #[arg(long, default_value = "pi")]
+    agent: String,
+    /// Worker model (pi: a local model id such as qwen4, or provider/model); default: the harness's own
+    #[arg(long)]
+    model: Option<String>,
+    /// The ticket's check, used during repair (default: the project check)
+    #[arg(long)]
+    check: Option<String>,
+    /// The project check for final review (default: game-studio.json verify, else ./verify.sh)
+    #[arg(long = "final-check")]
+    final_check: Option<String>,
+    /// Commit or branch to start from (default: the current HEAD)
+    #[arg(long)]
+    base: Option<String>,
+    /// Repair attempts after the first try
+    #[arg(long, default_value_t = 1)]
+    repairs: u32,
+    /// Extra paths the worker may not change without review (the checks' own files always are)
+    #[arg(long)]
+    protect: Vec<String>,
+    /// Extra gitignored folders to link from the main checkout into the worktree
+    #[arg(long)]
+    share: Vec<String>,
+    /// Seconds one worker run may take
+    #[arg(long, default_value_t = 3600)]
+    timeout: u64,
+    /// Run in the background (survives closing the chat); follow with tack loop wait
+    #[arg(long)]
+    detach: bool,
+    /// Tell the worker not to run the check itself (slow or GPU-locked checks); tack still runs it
+    #[arg(long)]
+    no_worker_check: bool,
+}
+
+#[derive(Subcommand)]
+enum LoopCmd {
+    /// List tickets, or show one: status, checks, last failure, worktree, next step
+    Status {
+        /// Ticket id or a unique prefix (default: list them all)
+        id: Option<String>,
+        /// Print the whole failing check output and the worker log tail
+        #[arg(long)]
+        log: bool,
+    },
+    /// Continue a ticket from where it stopped, in the same worktree
+    Resume {
+        /// Ticket id or prefix (default: the newest ticket of this checkout)
+        id: Option<String>,
+        /// Grant more repair attempts to a ticket that used them up
+        #[arg(long)]
+        repairs: Option<u32>,
+        /// Accept the worker's edits to guarded check files after you reviewed them
+        #[arg(long)]
+        approve_check_edits: bool,
+        #[arg(long)]
+        detach: bool,
+    },
+    /// Show the change: git diff from the base to the candidate
+    Diff {
+        id: Option<String>,
+        /// Only the list of changed files
+        #[arg(long)]
+        stat: bool,
+    },
+    /// Wait for a background run to finish, then show its status
+    Wait {
+        id: Option<String>,
+        /// Give up after this many seconds (exit 3, the run keeps going)
+        #[arg(long)]
+        timeout: Option<u64>,
     },
 }
 
@@ -97,7 +187,16 @@ struct Toggle {
     agy: bool,
 }
 
+unsafe extern "C" {
+    fn signal(sig: i32, handler: usize) -> usize;
+}
+
 fn main() {
+    // Like any Unix tool, end quietly when the reader goes away (`tack loop status | head`).
+    // SIGPIPE is 13 and SIG_DFL is 0 on Linux and macOS.
+    unsafe {
+        signal(13, 0);
+    }
     let cli = Cli::parse();
     let code = match cli.cmd {
         Some(Cmd::Guard { harness }) => guard_cmd(&harness),
@@ -127,8 +226,51 @@ fn dispatch(paths: &Paths, cmd: Option<Cmd>) -> Result<i32> {
         Some(Cmd::Doctor { json }) => doctor_cmd(paths, json),
         Some(Cmd::Open) => open(paths),
         Some(Cmd::Model { action, target }) => model_cmd(paths, &action, target.as_deref()),
+        Some(Cmd::Loop(a)) => loop_cmd(paths, *a),
         Some(Cmd::Uninstall) => uninstall(paths),
         Some(Cmd::Guard { harness }) => Ok(guard_cmd(&harness)),
+    }
+}
+
+fn loop_cmd(paths: &Paths, a: LoopArgs) -> Result<i32> {
+    match a.sub {
+        Some(LoopCmd::Status { id, log }) => ticket::status(paths, id.as_deref(), false, log),
+        Some(LoopCmd::Resume {
+            id,
+            repairs,
+            approve_check_edits,
+            detach,
+        }) => ticket::resume(
+            paths,
+            ticket::ResumeOpts {
+                id,
+                repairs,
+                approve_check_edits,
+                detach,
+            },
+        ),
+        Some(LoopCmd::Diff { id, stat }) => ticket::diff(paths, id.as_deref(), stat),
+        Some(LoopCmd::Wait { id, timeout }) => ticket::wait(paths, id.as_deref(), timeout),
+        None => match a.brief {
+            None => ticket::status(paths, None, false, false),
+            Some(brief) => ticket::start(
+                paths,
+                ticket::StartOpts {
+                    brief,
+                    agent: a.agent,
+                    model: a.model,
+                    check: a.check,
+                    final_check: a.final_check,
+                    base: a.base,
+                    repairs: a.repairs,
+                    protect: a.protect,
+                    share: a.share,
+                    timeout: a.timeout,
+                    detach: a.detach,
+                    no_worker_check: a.no_worker_check,
+                },
+            ),
+        },
     }
 }
 
@@ -138,10 +280,7 @@ fn guard_cmd(harness: &str) -> i32 {
     let Some(home) = std::env::var_os("HOME") else {
         let msg = "Blocked by tack guard: HOME is not set";
         if h == Harness::Agy {
-            println!(
-                "{}",
-                serde_json::json!({"decision": "deny", "reason": msg})
-            );
+            println!("{}", serde_json::json!({"decision": "deny", "reason": msg}));
             return 0;
         }
         eprintln!("{msg}");
@@ -520,7 +659,9 @@ fn list(paths: &Paths, all: bool, next: bool) -> Result<i32> {
     );
     println!("See individual skills: tack list --all");
     println!("Change a skill or group: tack on <name> --pi  or  tack off <name> --pi");
-    println!("Use --claude or --agy for Claude Code / Antigravity. Open a new agent chat after changes.");
+    println!(
+        "Use --claude or --agy for Claude Code / Antigravity. Open a new agent chat after changes."
+    );
 
     if next {
         let step = if !paths.tack_bin().is_file() {

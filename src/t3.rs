@@ -124,10 +124,7 @@ mod tests {
             &paths,
             r#"{"providerInstances": {"codex": {"driver": "codex", "enabled": true}}}"#,
         );
-        assert_eq!(
-            set_providers(&paths).unwrap(),
-            ["pi on", "Antigravity on"]
-        );
+        assert_eq!(set_providers(&paths).unwrap(), ["pi on", "Antigravity on"]);
         let s = settings(&paths);
         assert_eq!(s["providerInstances"]["codex"]["enabled"], json!(true));
         assert_eq!(s["providerInstances"]["pi"]["enabled"], json!(true));

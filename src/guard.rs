@@ -842,7 +842,10 @@ mod tests {
         assert_eq!(
             judge(
                 Harness::Agy,
-                &agy("view_file", &json!({"AbsolutePath": "/home/u/.gemini/oauth_creds.json"})),
+                &agy(
+                    "view_file",
+                    &json!({"AbsolutePath": "/home/u/.gemini/oauth_creds.json"})
+                ),
                 home,
                 tack
             )
@@ -867,7 +870,10 @@ mod tests {
         assert_eq!(
             judge(
                 Harness::Agy,
-                &agy("write_to_file", &json!({"TargetFile": "~/.tack/state.toml"})),
+                &agy(
+                    "write_to_file",
+                    &json!({"TargetFile": "~/.tack/state.toml"})
+                ),
                 home,
                 tack
             )
