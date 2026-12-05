@@ -26,6 +26,8 @@ pub const BUSY: i32 = 3;
 /// Gitignored folders a check may need, linked from the main checkout when present there.
 const SHARED: [&str; 2] = ["node_modules", "game/baked"];
 const TAIL_LINES: usize = 60;
+/// How long a local model that tack starts may take to answer.
+const MODEL_WAIT: u64 = 600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -84,6 +86,9 @@ pub struct Ticket {
     #[serde(default)]
     pub no_worker_check: bool,
     pub worker_note: Option<String>,
+    /// Takes pictures for review into `$TACK_SHOTS` (at the base and on a passing candidate).
+    #[serde(default)]
+    pub capture: Option<String>,
     pub events: Vec<Event>,
 }
 
@@ -100,6 +105,7 @@ pub struct StartOpts {
     pub timeout: u64,
     pub detach: bool,
     pub no_worker_check: bool,
+    pub capture: Option<String>,
 }
 
 fn loops_dir(paths: &Paths) -> PathBuf {
@@ -258,6 +264,22 @@ fn project_check(repo: &Path) -> Option<String> {
         .then(|| "./verify.sh".to_string())
 }
 
+/// The project's picture command: `game-studio.json`'s `capture`, else `scripts/capture`.
+fn project_capture(repo: &Path, base: &str) -> Option<String> {
+    if let Ok(text) = fs::read_to_string(repo.join("game-studio.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(cmd) = v["capture"].as_str().filter(|s| !s.trim().is_empty()) {
+                return Some(cmd.to_string());
+            }
+        }
+    }
+    git_ok(
+        repo,
+        &["cat-file", "-e", &format!("{base}:scripts/capture")],
+    )
+    .then(|| "scripts/capture".to_string())
+}
+
 /// Repo paths a check command names (`tools/verify/stamina.sh`, `./verify.sh`).
 fn named_paths(repo: &Path, base: &str, cmd: &str) -> Vec<String> {
     cmd.split_whitespace()
@@ -334,7 +356,7 @@ fn is_shell_word(w: &str) -> bool {
     ) || w.starts_with('(')
 }
 
-/// The worker's model as it is launched, and an error when a local model it needs is off.
+/// The worker's model as it is launched. A local model that is off is switched on first.
 fn resolve_model(paths: &Paths, agent: &str, model: Option<&str>) -> Result<String> {
     if agent != "pi" {
         return Ok(model.unwrap_or_default().to_string());
@@ -358,14 +380,54 @@ fn resolve_model(paths: &Paths, agent: &str, model: Option<&str>) -> Result<Stri
     let Some(lm) = chosen else {
         return Ok(String::new());
     };
+    ensure_on(lm)?;
+    Ok(format!("{}/{}", local::PROVIDER, lm.model))
+}
+
+/// Switches a local model on (its `up` command) and waits until it answers.
+fn ensure_on(lm: &manifest::LocalModel) -> Result<()> {
+    if local::running(lm) != Some(false) {
+        return Ok(());
+    }
+    println!(
+        "loop: {} is off; switching it on (tack model on {})",
+        lm.name,
+        lm.slug()
+    );
+    let started = local::run(&lm.up).unwrap_or(false);
+    let wait = std::env::var("TACK_MODEL_WAIT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(MODEL_WAIT);
+    let deadline = Instant::now() + Duration::from_secs(wait);
+    while started && local::running(lm) == Some(false) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_secs(3));
+    }
     if local::running(lm) == Some(false) {
         bail!(
-            "{} is off, so pi has no model to run\n  fix: tack model on {}  (or pick another with --model)",
+            "{} is off and did not come on, so pi has no model to run\n  fix: tack model on {}  (read its output), or pick another with --model",
             lm.name,
             lm.slug()
         );
     }
-    Ok(format!("{}/{}", local::PROVIDER, lm.model))
+    println!("loop: {} is on", lm.name);
+    Ok(())
+}
+
+/// Before each pi run: the ticket's local model may have been switched off since it started.
+fn ensure_worker_model(paths: &Paths, t: &Ticket) -> Result<()> {
+    let Some(id) = t
+        .model
+        .strip_prefix(&format!("{}/", local::PROVIDER))
+        .filter(|_| t.agent == "pi")
+    else {
+        return Ok(());
+    };
+    let m = manifest::load(paths)?;
+    match m.all_local_models().into_iter().find(|lm| lm.model == id) {
+        Some(lm) => ensure_on(lm),
+        None => Ok(()),
+    }
 }
 
 pub fn start(paths: &Paths, o: StartOpts) -> Result<i32> {
@@ -423,6 +485,11 @@ pub fn start(paths: &Paths, o: StartOpts) -> Result<i32> {
         }
     };
     let protect = protected_paths(&repo, &base, &cmds, &o.protect);
+    let capture = o
+        .capture
+        .clone()
+        .or_else(|| project_capture(&repo, &base))
+        .filter(|c| c != "none");
 
     let stamp = now().replace(['-', ':'], "");
     let stamp = &stamp[4..15]; // MMDDTHHMMSS
@@ -471,6 +538,7 @@ pub fn start(paths: &Paths, o: StartOpts) -> Result<i32> {
         approved_check_edits: false,
         no_worker_check: o.no_worker_check,
         worker_note: None,
+        capture,
         events: Vec::new(),
     };
     let dir = t.dir(paths);
@@ -501,6 +569,9 @@ fn print_plan(paths: &Paths, t: &Ticket) {
     println!("worker   {}", t.worker_label());
     for (label, cmd) in t.checks() {
         println!("check    {label}: {cmd}");
+    }
+    if let Some(c) = &t.capture {
+        println!("pictures {c} (at the base and on a passing candidate)");
     }
     println!(
         "repairs  {} (then the work is kept and the ticket stops)",
@@ -839,6 +910,7 @@ fn setup(paths: &Paths, t: &mut Ticket) -> Result<()> {
     ));
     // The check may write files; the worker starts from the clean base.
     restore(t)?;
+    capture(paths, t, "base")?;
     t.phase = Phase::Work;
     Ok(())
 }
@@ -915,6 +987,13 @@ fn work(paths: &Paths, t: &mut Ticket, lock: &Lock) -> Result<Option<i32>> {
         t.worker_label()
     ));
     t.save(paths)?;
+    if let Err(e) = ensure_worker_model(paths, t) {
+        t.status = "launch-failed".into();
+        t.reason = format!("{e:#}");
+        t.event(t.reason.clone());
+        t.phase = Phase::Done;
+        return Ok(Some(1));
+    }
     let argv = worker_argv(t, &prompt);
     let out = File::create(&log)?;
     let err = out.try_clone()?;
@@ -1116,6 +1195,7 @@ fn failure(cmd: &str, code: i32, log: &Path, sha: &str) -> Failure {
 fn final_check(paths: &Paths, t: &mut Ticket) -> Result<Option<i32>> {
     let sha = git(&t.worktree, &["rev-parse", "HEAD"])?;
     let Some(cmd) = t.final_check.clone().filter(|f| *f != t.check) else {
+        capture(paths, t, "candidate")?;
         return Ok(Some(pass(t, sha)));
     };
     let log = t.dir(paths).join("final.log");
@@ -1125,6 +1205,7 @@ fn final_check(paths: &Paths, t: &mut Ticket) -> Result<Option<i32>> {
     restore(t)?;
     t.results.insert(cmd.clone(), code);
     if code == 0 {
+        capture(paths, t, "candidate")?;
         return Ok(Some(pass(t, sha)));
     }
     t.last_failure = Some(failure(&cmd, code, &log, &sha));
@@ -1186,6 +1267,65 @@ fn check_at_base(paths: &Paths, t: &Ticket, cmd: &str) -> Result<i32> {
     let code = run_check(&dir, cmd, &t.dir(paths).join("base-final.log"));
     let _ = git(&t.repo, &["worktree", "remove", "--force", &d]);
     code
+}
+
+/// Runs the picture command into `shots/<which>/`. A failed capture is noted, never a failed ticket.
+fn capture(paths: &Paths, t: &mut Ticket, which: &str) -> Result<()> {
+    let Some(cmd) = t.capture.clone() else {
+        return Ok(());
+    };
+    let out = t.dir(paths).join("shots").join(which);
+    let _ = fs::remove_dir_all(&out);
+    fs::create_dir_all(&out)?;
+    let log = t.dir(paths).join(format!("capture-{which}.log"));
+    t.event(format!("taking pictures of the {which}: {cmd}"));
+    t.save(paths)?;
+    let f = File::create(&log)?;
+    let e = f.try_clone()?;
+    let code = Command::new("/bin/sh")
+        .args(["-c", &cmd])
+        .current_dir(&t.worktree)
+        .env_remove("CLAUDECODE")
+        .env("TACK_SHOTS", &out)
+        .stdin(Stdio::null())
+        .stdout(f)
+        .stderr(e)
+        .status()
+        .map(|s| s.code().unwrap_or(128))
+        .unwrap_or(127);
+    restore(t)?;
+    let n = pictures(&out).len();
+    if code == 0 && n > 0 {
+        t.event(format!(
+            "{n} picture(s) of the {which} in {}",
+            tilde(&paths.home, &out)
+        ));
+    } else {
+        t.event(format!(
+            "no pictures of the {which} (`{cmd}` exited {code}, {n} picture(s); log {})",
+            tilde(&paths.home, &log)
+        ));
+    }
+    Ok(())
+}
+
+fn pictures(dir: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "png" | "jpg" | "jpeg" | "webp"
+                )
+            })
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 // ---------- looking at tickets ----------
@@ -1330,6 +1470,17 @@ fn print_status(paths: &Paths, t: &Ticket, full_log: bool) {
         short(&t.base)
     );
     println!("evidence {}", tilde(&paths.home, &t.dir(paths)));
+    let shots = t.dir(paths).join("shots");
+    let (b, c) = (
+        pictures(&shots.join("base")).len(),
+        pictures(&shots.join("candidate")).len(),
+    );
+    if b + c > 0 {
+        println!(
+            "pictures {} ({b} of the base, {c} of the candidate)",
+            tilde(&paths.home, &shots)
+        );
+    }
     if let Some(f) = &t.last_failure {
         println!(
             "\nlast failure: `{}` exit {} on {} (log {})",
@@ -1429,6 +1580,100 @@ pub fn wait(paths: &Paths, id: Option<&str>, timeout: Option<u64>) -> Result<i32
         }
         std::thread::sleep(Duration::from_secs(2));
     }
+}
+
+pub struct CleanOpts {
+    pub ids: Vec<String>,
+    pub done: bool,
+    pub branch: bool,
+}
+
+/// Removes finished tickets: their worktree and their record in `loops/`. The review branch stays
+/// unless `--branch` is given and the branch adds nothing that is not already in its base.
+pub fn clean(paths: &Paths, o: CleanOpts) -> Result<i32> {
+    let mut targets: Vec<Ticket> = Vec::new();
+    for q in &o.ids {
+        targets.push(Ticket::load(paths, &find_id(paths, Some(q))?)?);
+    }
+    if o.done {
+        for t in all_tickets(paths) {
+            let finished = matches!(
+                shown_status(paths, &t).as_str(),
+                "passed" | "failed" | "blocked" | "review"
+            );
+            if (finished || !t.repo.is_dir()) && !targets.iter().any(|x| x.id == t.id) {
+                targets.push(t);
+            }
+        }
+    }
+    if o.ids.is_empty() && !o.done {
+        eprintln!("tack: name the tickets to clean, or --done for every finished one");
+        eprintln!("  see them with: tack loop status");
+        return Ok(2);
+    }
+    let mut code = 0;
+    for t in targets {
+        if !running_pids(paths, &t.id).is_empty() {
+            println!("{}: still running; left alone", t.id);
+            code = 1;
+            continue;
+        }
+        let mut what: Vec<String> = Vec::new();
+        let mut kept = String::new();
+        if t.repo.is_dir() {
+            for wt in [
+                t.worktree.clone(),
+                t.repo
+                    .join(".worktrees")
+                    .join(format!("loop-{}-base", t.id)),
+            ] {
+                if wt.exists() {
+                    let d = wt.display().to_string();
+                    if git(&t.repo, &["worktree", "remove", "--force", &d]).is_err() {
+                        let _ = fs::remove_dir_all(&wt);
+                    }
+                    what.push("worktree".into());
+                }
+            }
+            let _ = git(&t.repo, &["worktree", "prune"]);
+            let has_branch = git_ok(
+                &t.repo,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "-q",
+                    &format!("refs/heads/{}", t.branch),
+                ],
+            );
+            if has_branch && o.branch {
+                let merged = git_ok(
+                    &t.repo,
+                    &["merge-base", "--is-ancestor", &t.branch, &t.base_ref],
+                );
+                let nothing = git_ok(&t.repo, &["diff", "--quiet", &t.base, &t.branch]);
+                if merged || nothing {
+                    git(&t.repo, &["branch", "-D", &t.branch])?;
+                    what.push(format!("branch {}", t.branch));
+                } else {
+                    println!(
+                        "{}: kept {} (not merged into {}); drop it with: git -C {} branch -D {}",
+                        t.id,
+                        t.branch,
+                        t.base_ref,
+                        t.repo.display(),
+                        t.branch
+                    );
+                }
+            } else if has_branch {
+                kept = format!("; branch {} kept", t.branch);
+            }
+        }
+        fs::remove_dir_all(t.dir(paths))
+            .with_context(|| format!("removing {}", t.dir(paths).display()))?;
+        what.push("record".into());
+        println!("{}: removed {}{kept}", t.id, what.join(", "));
+    }
+    Ok(code)
 }
 
 #[cfg(test)]

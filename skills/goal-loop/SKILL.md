@@ -18,20 +18,22 @@ sends the real failure back for one repair, and keeps everything resumable.
 1. Write the ticket to a file outside the project (`/tmp/ticket-<short-name>.md`) unless it is a
    file already: the change, its scope, and the pass condition in the owner's words.
 2. Pick the check: the command that proves this ticket (`--check`). The project check
-   (`game-studio.json` `verify`, else `./verify.sh`) runs last on its own. No check you can name:
-   ask the owner for one; do not start.
+   (`game-studio.json` `verify`, else `./verify.sh`) runs last on its own. No ticket check: leave
+   `--check` out and the project check is used. Neither exists: ask the owner for one; do not start.
 3. Pick the worker: the owner's choice if they named one; otherwise the harness and model of
    this chat (Claude Code: `--agent claude --model <your model>`; pi: `--agent pi --model <your
    model id>`; Antigravity: `--agent agy --model <your model>`). Local Qwen: `--agent pi --model qwen4`
-   (if it says the model is off, ask before `tack model on qwen4`: it takes the GPU).
-   If the owner says the worker must not run the check (slow, GPU-locked), add `--no-worker-check`.
+   (tack switches it on if it is off). If the owner says the worker must not run the check (slow,
+   GPU-locked), add `--no-worker-check`.
 4. Start it in the background, then wait in slices under your tool's time limit:
    `tack loop /tmp/ticket-<short-name>.md --agent <a> --model <m> --check "<cmd>" --detach`
    then `tack loop wait --timeout 500` until it exits 0 (passed) or 1 (stopped).
 5. Report the status block's first line, the check results, the worktree, and its `next:` line.
-   Failure detail: `tack loop status <id> --log`. The change: `tack loop diff <id>`. After a closed
-   chat or a stop: `tack loop resume <id>` (or `tack loop status` to find the id). Never merge;
-   the owner reviews the `loop/<id>` branch.
+   If it shows `pictures`, open the base and candidate pictures with the Read tool and say in one
+   line what changed on screen. Failure detail: `tack loop status <id> --log`. The change:
+   `tack loop diff <id>`. After a closed chat or a stop: `tack loop resume <id>` (or `tack loop
+   status` to find the id). Never merge; the owner reviews the `loop/<id>` branch. After the owner
+   merged it: `tack loop clean <id> --branch`.
 
 ## Input (task lists)
 

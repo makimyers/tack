@@ -115,6 +115,10 @@ impl Paths {
         self.gemini.join("config").join("hooks.json")
     }
 
+    pub fn agy_config(&self) -> PathBuf {
+        self.gemini.join("config").join("config.json")
+    }
+
     pub fn t3_settings(&self) -> PathBuf {
         self.t3.join("userdata").join("settings.json")
     }

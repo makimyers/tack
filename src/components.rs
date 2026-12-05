@@ -89,8 +89,9 @@ pub fn set(
                 (Harness::Claude, false) => claude::remove_hook(paths)?,
                 (Harness::Pi, true) => pi::install_extension(paths)?,
                 (Harness::Pi, false) => pi::remove_extension(paths)?,
-                (Harness::Agy, true) => agy::install_hook(paths)?,
-                (Harness::Agy, false) => agy::remove_hook(paths)?,
+                // With the guard in front of every call, a chat may run `tack loop` unprompted.
+                (Harness::Agy, true) => agy::install_hook(paths)? | agy::grant_loop(paths)?,
+                (Harness::Agy, false) => agy::remove_hook(paths)? | agy::revoke_loop(paths)?,
             };
             Ok(if changed {
                 Outcome::Changed

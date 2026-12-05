@@ -78,6 +78,59 @@ pub fn hook_command(paths: &Paths) -> String {
     )
 }
 
+/// The Antigravity grant that lets a chat run `tack loop` outside its terminal sandbox, so a ticket
+/// can start and write its record without a prompt. Narrow on purpose: `tack off guard` still asks.
+pub const LOOP_GRANT: &str = "command(tack loop)";
+
+/// Adds [`LOOP_GRANT`] to `~/.gemini/config/config.json`'s global grants. Only edits a config
+/// Antigravity already wrote; returns whether it changed.
+pub fn grant_loop(paths: &Paths) -> Result<bool> {
+    edit_grants(paths, true)
+}
+
+pub fn revoke_loop(paths: &Paths) -> Result<bool> {
+    edit_grants(paths, false)
+}
+
+pub fn loop_granted(paths: &Paths) -> bool {
+    matches!(read(&paths.agy_config()), Ok(Some(v))
+        if v["userSettings"]["globalPermissionGrants"]["allow"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|g| g == LOOP_GRANT)))
+}
+
+fn edit_grants(paths: &Paths, on: bool) -> Result<bool> {
+    let file = paths.agy_config();
+    let Some(mut cfg) = read(&file)? else {
+        return Ok(false);
+    };
+    let Some(obj) = cfg.as_object_mut() else {
+        return Ok(false);
+    };
+    let settings = obj.entry("userSettings").or_insert_with(|| json!({}));
+    let Some(settings) = settings.as_object_mut() else {
+        return Ok(false);
+    };
+    let grants = settings
+        .entry("globalPermissionGrants")
+        .or_insert_with(|| json!({}));
+    let Some(grants) = grants.as_object_mut() else {
+        return Ok(false);
+    };
+    let allow = grants.entry("allow").or_insert_with(|| json!([]));
+    let Some(allow) = allow.as_array_mut() else {
+        return Ok(false);
+    };
+    let has = allow.iter().any(|g| g == LOOP_GRANT);
+    match (on, has) {
+        (true, false) => allow.push(json!(LOOP_GRANT)),
+        (false, true) => allow.retain(|g| g != LOOP_GRANT),
+        _ => return Ok(false),
+    }
+    write(&file, &cfg)?;
+    Ok(true)
+}
+
 fn entry(command: &str) -> Value {
     json!({
         "PreToolUse": [
@@ -149,6 +202,24 @@ mod tests {
 
         assert!(remove_hook(&paths).unwrap());
         assert_eq!(hooks(&paths), json!({"other-hook": {"PostToolUse": []}}));
+    }
+
+    #[test]
+    fn loop_grant_goes_into_an_existing_config_only_and_comes_out() {
+        let (_dir, paths) = setup();
+        assert!(!grant_loop(&paths).unwrap(), "no config: nothing written");
+        assert!(!paths.agy_config().exists());
+        fs::create_dir_all(paths.agy_config().parent().unwrap()).unwrap();
+        let mine =
+            json!({"userSettings": {"globalPermissionGrants": {"allow": ["command(ls)"]}, "x": 1}});
+        fs::write(paths.agy_config(), mine.to_string()).unwrap();
+        assert!(grant_loop(&paths).unwrap());
+        assert!(!grant_loop(&paths).unwrap(), "idempotent");
+        assert!(loop_granted(&paths));
+        assert!(revoke_loop(&paths).unwrap());
+        let back: Value =
+            serde_json::from_str(&fs::read_to_string(paths.agy_config()).unwrap()).unwrap();
+        assert_eq!(back, mine);
     }
 
     #[test]

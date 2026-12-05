@@ -173,6 +173,18 @@ pub fn run(paths: &Paths, m: &Manifest, state: &State) -> Vec<Check> {
                             format!("tack on guard --{}", h.name()),
                         )
                     });
+                    if h == Harness::Agy
+                        && installed
+                        && paths.agy_config().is_file()
+                        && !agy::loop_granted(paths)
+                    {
+                        out.push(check(
+                            Status::Warn,
+                            "tack loop (agy)",
+                            "Antigravity asks before each `tack loop`".into(),
+                            "tack install".into(),
+                        ));
+                    }
                 }
                 Kind::Rules if !rules::installed(paths, h) => out.push(check(
                     Status::Warn,

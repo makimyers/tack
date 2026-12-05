@@ -78,9 +78,11 @@ real failure output back for one repair, and leaves the result on a `loop/<id>` 
 
 From a chat (T3 Code, any of the three agents), say:
 
-> Loop this ticket: `<the ticket text or a file>`. Check: `<command>`. Worker: pi with qwen4.
+> Loop this ticket: `<the ticket text or a file>`. Worker: pi with qwen4.
 
-The `goal-loop` skill turns that into the commands below. From a terminal, in the project:
+Add `Check: <command>` when the ticket has its own test; without one the project check is used.
+Then ask "Where does my ticket stand?" or "Resume my ticket." The `goal-loop` skill turns that into
+the commands below. From a terminal, in the project:
 
 ```
 tack loop ticket.md --agent pi --model qwen4 --check "tools/verify/stamina.sh"   # start; shows worker, model, checks first
@@ -89,24 +91,31 @@ tack loop wait <id> --timeout 500      # wait for a background run (exit 0 passe
 tack loop status                       # every ticket; `tack loop status <id> --log` for the failing output
 tack loop resume <id>                  # after a closed chat, a stop or a crash: same worktree, same attempt count
 tack loop diff <id>                    # the change from the base, for review
+tack loop clean <id> --branch          # after you merged it: worktree, record and branch go
+tack loop clean --done                 # every finished ticket's worktree and record (branches stay)
 ```
 
 - **Worker and model:** `--agent pi|claude|agy` (default pi). `--model` is a local model id for pi
   (`qwen4`, from `tack model status`) or the harness's own model name (`sonnet`, `claude-sonnet-5-5-low`).
-  A local model that is off stops the ticket before any edit, with the `tack model on` fix.
+  A local model that is off is switched on first (its `up` command) and waited for, before the
+  ticket starts and before each worker run.
 - **Checks:** `--check` is the ticket's check, used for repair. The project check runs last on its own:
-  `game-studio.json`'s `verify`, else `./verify.sh`, or `--final-check`. No check, or one that does
-  not exist at the base, stops before any edit. Each check is run on the base first, so the starting
-  failure is on record.
+  `game-studio.json`'s `verify`, else `./verify.sh`, or `--final-check`. With no `--check`, the project
+  check is the ticket's check. No check at all, or one that does not exist at the base, stops before
+  any edit. Each check is run on the base first, so the starting failure is on record.
+- **Pictures:** a project that names a picture command (`game-studio.json`'s `capture`, else
+  `scripts/capture`, or `--capture "<cmd>"`) gets pictures of the base and of a passing candidate in
+  the ticket's `shots/` folder. The command writes into `$TACK_SHOTS`. `--capture none` skips them.
 - **Outcomes:** `passed`; `failed` (still red after the repair: the work stays, `--repairs 1` on resume
   grants one more); `blocked` (the ticket check passed but the project check failed; it says whether it
   also fails at the base); `review` (the worker edited the check or its expected results);
   `worker-failed`; `interrupted`.
 - **Where things are:** the worktree is `<project>/.worktrees/loop-<id>` on branch `loop/<id>`; the
-  prompts, worker logs and check logs are in `~/.tack/loops/<id>/`, which agents cannot write. tack never
-  merges or pushes.
-- **Antigravity** asks before running `tack` outside its sandbox; allow it once (or add
-  `command(tack)` to its permissions) so a chat can start tickets.
+  prompts, worker logs, check logs and pictures are in tack's `loops/<id>/` folder, which agents
+  cannot write, and which `tack uninstall` keeps. tack never merges or pushes.
+- **Antigravity:** `tack install` (with the guard on for agy) adds `command(tack loop)` to
+  Antigravity's permission grants, so a chat can start tickets without a prompt. Other `tack`
+  commands still ask.
 
 ## On by default
 
@@ -198,7 +207,8 @@ removed 63 skill links, the guard hook and extension, the rules blocks, and ~/.t
 pi, T3 Code, Claude Code and other tools stay installed
 ```
 
-Uninstall never undoes tool wiring (such as rtk's hook), since that could strip setup you did
+Ticket records (the `loops` folder) stay: they are the evidence of what agents did; delete
+the folder yourself when you no longer need them. Uninstall never undoes tool wiring (such as rtk's hook), since that could strip setup you did
 yourself. If tack wired a tool, uninstall names it first; run `tack off <names>` before uninstalling
 to unwire them.
 

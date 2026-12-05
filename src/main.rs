@@ -90,7 +90,8 @@ enum Cmd {
     after_help = "Examples:\n  tack loop ticket.md --agent pi --model qwen4 --check 'tools/verify/stamina.sh'\n  \
                   tack loop status            (all tickets; add an id for one)\n  \
                   tack loop resume <id>       (after a closed chat or a stop)\n  \
-                  tack loop diff <id>         (the change, ready for review)"
+                  tack loop diff <id>         (the change, ready for review)\n  \
+                  tack loop clean --done      (remove finished tickets' worktrees and records)"
 )]
 struct LoopArgs {
     #[command(subcommand)]
@@ -130,6 +131,10 @@ struct LoopArgs {
     /// Tell the worker not to run the check itself (slow or GPU-locked checks); tack still runs it
     #[arg(long)]
     no_worker_check: bool,
+    /// Picture command run at the base and on a passing candidate, writing into $TACK_SHOTS
+    /// (default: game-studio.json capture, else scripts/capture; `none` for no pictures)
+    #[arg(long)]
+    capture: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -161,6 +166,17 @@ enum LoopCmd {
         /// Only the list of changed files
         #[arg(long)]
         stat: bool,
+    },
+    /// Remove finished tickets: their worktree and record (the review branch stays)
+    Clean {
+        /// Ticket ids or prefixes
+        ids: Vec<String>,
+        /// Every passed, failed, blocked or review ticket, and any whose project is gone
+        #[arg(long)]
+        done: bool,
+        /// Also delete the review branch when its change is already in the base
+        #[arg(long)]
+        branch: bool,
     },
     /// Wait for a background run to finish, then show its status
     Wait {
@@ -251,6 +267,9 @@ fn loop_cmd(paths: &Paths, a: LoopArgs) -> Result<i32> {
         ),
         Some(LoopCmd::Diff { id, stat }) => ticket::diff(paths, id.as_deref(), stat),
         Some(LoopCmd::Wait { id, timeout }) => ticket::wait(paths, id.as_deref(), timeout),
+        Some(LoopCmd::Clean { ids, done, branch }) => {
+            ticket::clean(paths, ticket::CleanOpts { ids, done, branch })
+        }
         None => match a.brief {
             None => ticket::status(paths, None, false, false),
             Some(brief) => ticket::start(
@@ -268,6 +287,7 @@ fn loop_cmd(paths: &Paths, a: LoopArgs) -> Result<i32> {
                     timeout: a.timeout,
                     detach: a.detach,
                     no_worker_check: a.no_worker_check,
+                    capture: a.capture,
                 },
             ),
         },
@@ -870,15 +890,40 @@ fn uninstall(paths: &Paths) -> Result<i32> {
         rules::set(paths, h, false)?;
     }
     link::remove(&paths.local_bin().join("tack"), &paths.tack)?;
+    agy::revoke_loop(paths)?;
+    // Ticket records are the owner's evidence of what agents did: they stay unless already empty.
+    let loops = paths.tack.join("loops");
+    let tickets = fs::read_dir(&loops).map(|d| d.count()).unwrap_or(0);
     if paths.tack.exists() {
-        fs::remove_dir_all(&paths.tack)
-            .with_context(|| format!("removing {}", paths.tack.display()))?;
+        if tickets > 0 {
+            for e in fs::read_dir(&paths.tack)?.flatten() {
+                if e.path() == loops {
+                    continue;
+                }
+                let p = e.path();
+                if p.is_dir() && !p.is_symlink() {
+                    fs::remove_dir_all(&p)
+                } else {
+                    fs::remove_file(&p)
+                }
+                .with_context(|| format!("removing {}", p.display()))?;
+            }
+        } else {
+            fs::remove_dir_all(&paths.tack)
+                .with_context(|| format!("removing {}", paths.tack.display()))?;
+        }
     }
 
     println!(
         "removed {removed} skill links, the guard hook and extension, the rules blocks, and {}",
         tilde(&paths.home, &paths.tack)
     );
+    if tickets > 0 {
+        println!(
+            "kept {tickets} ticket record(s) in {} (delete the folder when you no longer need them)",
+            tilde(&paths.home, &loops)
+        );
+    }
     println!("pi, T3 Code, Claude Code and other tools stay installed");
     Ok(failed as i32)
 }

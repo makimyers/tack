@@ -24,7 +24,7 @@ step "cargo clippy" cargo clippy --all-targets -- -D warnings
 step "cargo test" cargo test
 step "sh -n install.sh" sh -n install.sh
 if command -v shellcheck >/dev/null 2>&1; then
-  step "shellcheck" shellcheck install.sh Install.command verify.sh scripts/*.sh
+  step "shellcheck" shellcheck install.sh Install.command verify.sh scripts/*.sh skills/multitree/scripts/onetree
 else
   echo "skip  shellcheck (not installed)"
 fi

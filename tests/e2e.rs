@@ -1174,6 +1174,189 @@ fn loop_detached_run_survives_its_caller_and_wait_reports_it() {
     assert_eq!(ticket_json(&env)["status"], "passed");
 }
 
+#[test]
+fn loop_takes_before_and_after_pictures_and_clean_removes_finished_tickets() {
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    // The project's picture command: one "picture" holding move.txt.
+    fs::create_dir_all(repo.join("scripts")).unwrap();
+    fs::write(
+        repo.join("scripts/capture"),
+        "#!/bin/sh\ncp move.txt \"$TACK_SHOTS/move.png\"\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(
+        repo.join("scripts/capture"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    git(&repo, &["add", "scripts/capture"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "capture",
+        ],
+    );
+    let out = loop_cmd(&env, &repo, &["loop", "Fix move.txt", "--check", CHECK], "");
+    assert_eq!(out.status.code(), Some(0), "{}", show(&out));
+    assert!(
+        stdout(&out).contains("pictures scripts/capture"),
+        "{}",
+        show(&out)
+    );
+    let t = ticket_json(&env);
+    let id = t["id"].as_str().unwrap().to_string();
+    let shots = env.home.join(".tack/loops").join(&id).join("shots");
+    assert_eq!(
+        fs::read_to_string(shots.join("base/move.png")).unwrap(),
+        "original\n"
+    );
+    assert_eq!(
+        fs::read_to_string(shots.join("candidate/move.png")).unwrap(),
+        "climb\n"
+    );
+    let st = stdout(&loop_cmd(&env, &repo, &["loop", "status", &id], ""));
+    assert!(st.contains("(1 of the base, 1 of the candidate)"), "{st}");
+
+    // Clean needs a target; --done removes the worktree and record and keeps the branch.
+    let none = loop_cmd(&env, &repo, &["loop", "clean"], "");
+    assert_eq!(none.status.code(), Some(2), "{}", show(&none));
+    let wt = PathBuf::from(t["worktree"].as_str().unwrap());
+    let cleaned = loop_cmd(&env, &repo, &["loop", "clean", "--done"], "");
+    assert_eq!(cleaned.status.code(), Some(0), "{}", show(&cleaned));
+    assert!(!wt.exists());
+    assert!(!env.home.join(".tack/loops").join(&id).exists());
+    let branch = t["branch"].as_str().unwrap();
+    assert_eq!(
+        git(&repo, &["show", &format!("{branch}:move.txt")]),
+        "climb"
+    );
+    assert!(stdout(&cleaned).contains("kept"), "{}", show(&cleaned));
+
+    // --branch drops a review branch only once its change is in the base.
+    let out = loop_cmd(
+        &env,
+        &repo,
+        &[
+            "loop",
+            "Fix move.txt",
+            "--check",
+            CHECK,
+            "--capture",
+            "none",
+        ],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", show(&out));
+    let t = ticket_json(&env);
+    let (id, branch) = (t["id"].as_str().unwrap(), t["branch"].as_str().unwrap());
+    let kept = loop_cmd(&env, &repo, &["loop", "clean", id, "--branch"], "");
+    assert!(
+        stdout(&kept).contains("not merged into dev"),
+        "{}",
+        show(&kept)
+    );
+    git(&repo, &["stash", "-q"]);
+    git(&repo, &["merge", "-q", "--ff-only", branch]);
+    let out = loop_cmd(
+        &env,
+        &repo,
+        &[
+            "loop",
+            "Fix move.txt",
+            "--check",
+            CHECK,
+            "--capture",
+            "none",
+        ],
+        "",
+    );
+    let t = ticket_json(&env);
+    assert_eq!(t["status"], "passed", "{}", show(&out));
+    let id = t["id"].as_str().unwrap().to_string();
+    // Its change is already in dev's tree once dev holds `climb` (the base itself passes).
+    let gone = loop_cmd(&env, &repo, &["loop", "clean", &id, "--branch"], "");
+    assert!(stdout(&gone).contains("branch loop/"), "{}", show(&gone));
+}
+
+#[test]
+fn loop_switches_a_local_model_on_before_the_worker_and_stops_when_it_cannot() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let marker = env.home.join("model-up");
+    let m = marker.clone();
+    // The "server" answers /v1/models only after `up` ran.
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let mut s = s;
+            let mut buf = [0u8; 512];
+            let _ = s.read(&mut buf);
+            if m.exists() {
+                let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n{\"data\":[{\"id\":\"qwen-test\"}]}");
+            }
+        }
+    });
+    fs::create_dir_all(env.home.join(".tack")).unwrap();
+    let toml = |up: &str| {
+        format!(
+            "[local_model]\nname = \"Qwen test\"\nup = [\"/bin/sh\", \"-c\", \"{up}\"]\nbase_url = \"http://127.0.0.1:{port}/v1\"\nmodel = \"qwen-test\"\ncontext = 32768\n"
+        )
+    };
+    // An `up` that fails stops the ticket before any edit.
+    fs::write(env.home.join(".tack/tack.toml"), toml("exit 1")).unwrap();
+    let out = loop_cmd(&env, &repo, &["loop", "Fix move.txt", "--check", CHECK], "");
+    assert_eq!(out.status.code(), Some(2), "{}", show(&out));
+    assert!(show(&out).contains("did not come on"), "{}", show(&out));
+    assert!(!repo.join(".worktrees").exists());
+
+    // An `up` that works is run, waited for, and the ticket goes on.
+    fs::write(
+        env.home.join(".tack/tack.toml"),
+        toml(&format!("touch {}", marker.display())),
+    )
+    .unwrap();
+    let out = loop_cmd(&env, &repo, &["loop", "Fix move.txt", "--check", CHECK], "");
+    assert_eq!(out.status.code(), Some(0), "{}", show(&out));
+    assert!(stdout(&out).contains("switching it on"), "{}", show(&out));
+    assert!(
+        stdout(&out).contains("worker   pi · tack-local/qwen-test"),
+        "{}",
+        show(&out)
+    );
+}
+
+#[test]
+fn uninstall_keeps_ticket_records() {
+    let env = Env::new();
+    env.ok(&["install", "--skip-tools"]);
+    let rec = env.home.join(".tack/loops/t-1/ticket.json");
+    fs::create_dir_all(rec.parent().unwrap()).unwrap();
+    fs::write(&rec, "{}").unwrap();
+    let out = env.tack(&["uninstall"]);
+    assert!(
+        stdout(&out).contains("kept 1 ticket record"),
+        "{}",
+        show(&out)
+    );
+    assert!(rec.is_file());
+    assert!(!env.home.join(".tack/bin").exists());
+    assert!(!env.home.join(".tack/store").exists());
+}
+
 /// The handoff's disposable failure, against the runner multitree ships.
 #[test]
 fn bundled_onetree_gates_held_candidates_and_resumes_the_same_worktree() {
