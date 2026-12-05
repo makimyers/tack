@@ -968,7 +968,15 @@ fn loop_resumes_once_after_an_interruption_in_the_same_worktree() {
         .unwrap();
     let before = ticket_json(&env);
     assert_eq!(before["attempt"], 2, "the attempt count is on disk");
-    let st = stdout(&loop_cmd(&env, &repo, &["loop", "status"], ""));
+    // A killed worker can take a moment to be reaped under load.
+    let mut st = String::new();
+    for _ in 0..20 {
+        st = stdout(&loop_cmd(&env, &repo, &["loop", "status"], ""));
+        if st.contains("interrupted") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert!(st.contains("interrupted"), "{st}");
 
     // Two resumes at once: one repairs, the other sees it running and does nothing.
@@ -1052,6 +1060,11 @@ fn loop_makes_worker_and_check_failures_visible() {
         show(&out)
     );
     assert!(!repo.join(".worktrees").exists());
+
+    // `sh <script>` with no slash is a project file: a missing one is refused, a present one runs.
+    let out = loop_cmd(&env, &repo, &["loop", "Fix", "--check", "sh nope.sh"], "");
+    assert_eq!(out.status.code(), Some(2), "{}", show(&out));
+    assert!(show(&out).contains("names nope.sh"), "{}", show(&out));
 
     // No check at all is refused too.
     let out = loop_cmd(&env, &repo, &["loop", "Fix"], "");

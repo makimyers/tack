@@ -76,13 +76,18 @@ doctor: 56 ok, 1 warn, 2 fail
 It cuts a worktree, runs a worker (pi, Claude Code or Antigravity), runs the check itself, sends the
 real failure output back for one repair, and leaves the result on a `loop/<id>` branch for you.
 
-From a chat (T3 Code, any of the three agents), say:
+From a chat (T3 Code, any of the three agents), type:
 
-> Loop this ticket: `<the ticket text or a file>`. Worker: pi with qwen4.
+```
+/ticket Enter in the palette doesn't open the to-do. worker: pi qwen4
+/ticket status
+/ticket resume
+/ticket diff
+```
 
-Add `Check: <command>` when the ticket has its own test; without one the project check is used.
-Then ask "Where does my ticket stand?" or "Resume my ticket." The `goal-loop` skill turns that into
-the commands below. From a terminal, in the project:
+In pi the command is `/skill:ticket`. Add `check: <command>` when the ticket has its own test;
+without one the project check is used. The `ticket` skill turns these into the commands below.
+From a terminal, in the project:
 
 ```
 tack loop ticket.md --agent pi --model qwen4 --check "tools/verify/stamina.sh"   # start; shows worker, model, checks first
@@ -119,7 +124,7 @@ tack loop clean --done                 # every finished ticket's worktree and re
 
 ## On by default
 
-- Both agents: `guard`, `rules`, `goal-loop`, `onboard`, `wrap`, `capture`, `breakdown`,
+- Both agents: `guard`, `rules`, `goal-loop`, `ticket`, `onboard`, `wrap`, `capture`, `breakdown`,
   `multitree`, `i-have-adhd`, the default members of the `mattpocock` group, `rtk`.
 - Claude Code only: `one-thing`, `security-audit`, `local-worker` (hands tasks to the local model),
   the `superpowers` group (it adds about 1,200 prompt tokens in pi; `tack on superpowers --pi` turns

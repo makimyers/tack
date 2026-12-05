@@ -1,6 +1,6 @@
 ---
 name: goal-loop
-description: "Work through a task list to verified completion in ONE session, one task per round, like /goal but done only when the checks pass, never on the model's word. Use when the user types /goal-loop <handoff folder or plan file> [--check \"<command>\"], or asks to run handoff tasks, a plan or a checklist until done in this session. Also for ONE ticket: \"loop this ticket\", \"run this ticket\", \"tack loop\" (runs `tack loop` in its own worktree with an independent check, one repair, resume). One agent, nothing in parallel. For unattended overnight runs with a fresh context per item, use the multitree skill instead."
+description: "Work through a task list to verified completion in ONE session, one task per round, like /goal but done only when the checks pass, never on the model's word. Use when the user types /goal-loop <handoff folder or plan file> [--check \"<command>\"], or asks to run handoff tasks, a plan or a checklist until done in this session. For ONE ticket use the ticket skill (/ticket) instead. One agent, nothing in parallel. For unattended overnight runs with a fresh context per item, use the multitree skill instead."
 ---
 
 # goal-loop
@@ -9,31 +9,7 @@ Finish a list of tasks in this session, one task per round, and stop only when
 every task's own check passes, in one session and one agent, so it suits a local
 model that can only run one agent at a time.
 
-## One ticket: "loop this ticket"
-
-For a single ticket (pasted text, a GitHub issue body, or a brief file), do not edit the code
-yourself. Hand it to `tack loop`, which makes a worktree, runs a worker, runs the check itself,
-sends the real failure back for one repair, and keeps everything resumable.
-
-1. Write the ticket to a file outside the project (`/tmp/ticket-<short-name>.md`) unless it is a
-   file already: the change, its scope, and the pass condition in the owner's words.
-2. Pick the check: the command that proves this ticket (`--check`). The project check
-   (`game-studio.json` `verify`, else `./verify.sh`) runs last on its own. No ticket check: leave
-   `--check` out and the project check is used. Neither exists: ask the owner for one; do not start.
-3. Pick the worker: the owner's choice if they named one; otherwise the harness and model of
-   this chat (Claude Code: `--agent claude --model <your model>`; pi: `--agent pi --model <your
-   model id>`; Antigravity: `--agent agy --model <your model>`). Local Qwen: `--agent pi --model qwen4`
-   (tack switches it on if it is off). If the owner says the worker must not run the check (slow,
-   GPU-locked), add `--no-worker-check`.
-4. Start it in the background, then wait in slices under your tool's time limit:
-   `tack loop /tmp/ticket-<short-name>.md --agent <a> --model <m> --check "<cmd>" --detach`
-   then `tack loop wait --timeout 500` until it exits 0 (passed) or 1 (stopped).
-5. Report the status block's first line, the check results, the worktree, and its `next:` line.
-   If it shows `pictures`, open the base and candidate pictures with the Read tool and say in one
-   line what changed on screen. Failure detail: `tack loop status <id> --log`. The change:
-   `tack loop diff <id>`. After a closed chat or a stop: `tack loop resume <id>` (or `tack loop
-   status` to find the id). Never merge; the owner reviews the `loop/<id>` branch. After the owner
-   merged it: `tack loop clean <id> --branch`.
+For one ticket, use `/ticket` (the `ticket` skill): it runs `tack loop`.
 
 ## Input (task lists)
 

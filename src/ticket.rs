@@ -5,7 +5,7 @@
 //! review branch `loop/<id>` and runs the checks itself.
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Write};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -155,6 +155,15 @@ fn git_ok(dir: &Path, args: &[&str]) -> bool {
 }
 
 fn alive(pid: u32) -> bool {
+    // A killed process stays a zombie until reaped; `kill -0` still succeeds on it (Linux /proc).
+    if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
+        if stat
+            .rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+        {
+            return false;
+        }
+    }
     pid != 0
         && Command::new("kill")
             .args(["-0", &pid.to_string()])
@@ -324,11 +333,19 @@ fn check_runnable(repo: &Path, base: &str, cmd: &str) -> Result<()> {
         (first, words[1..].to_vec())
     };
     // `bash tools/x.sh` and `sh x.sh` name the script as their first argument.
-    let target = if matches!(prog, "bash" | "sh" | "zsh") {
+    let shell = matches!(prog, "bash" | "sh" | "zsh");
+    let target = if shell {
         args.iter().find(|a| !a.starts_with('-')).copied()
     } else {
         Some(prog)
     };
+    // `sh check.sh`: a shell's script argument is a file in the project even without a slash.
+    if let Some(t) = target.filter(|t| shell && !t.contains('/')) {
+        if !git_ok(repo, &["cat-file", "-e", &format!("{base}:{t}")]) {
+            bail!("the check `{cmd}` names {t}, which is not in {base}");
+        }
+        return Ok(());
+    }
     match target {
         Some(t) if t.contains('/') && !t.starts_with('/') => {
             let rel = t.strip_prefix("./").unwrap_or(t);
@@ -405,7 +422,7 @@ fn ensure_on(lm: &manifest::LocalModel) -> Result<()> {
     }
     if local::running(lm) == Some(false) {
         bail!(
-            "{} is off and did not come on, so pi has no model to run\n  fix: tack model on {}  (read its output), or pick another with --model",
+            "{} is off and did not come on, so pi has no model to run\n  fix: tack model on {}  (read its output), or pick another with --model\n  (in a sandboxed terminal, such as Antigravity's, run tack loop outside the sandbox: the sandbox hides the model)",
             lm.name,
             lm.slug()
         );
@@ -645,12 +662,18 @@ fn lock_pids(file: &Path) -> Vec<u32> {
 /// are both gone is stale and taken over; `lock.steal` makes two takers agree on one winner.
 fn acquire(dir: &Path) -> Result<std::result::Result<Lock, Vec<u32>>> {
     let file = dir.join("lock");
+    // The lock appears with its pid already in it (a hard link of a written file), so another
+    // taker never reads an empty lock and mistakes it for a stale one.
+    let take = || -> std::io::Result<()> {
+        let tmp = dir.join(format!("lock.{}", std::process::id()));
+        fs::write(&tmp, format!("{} 0\n", std::process::id()))?;
+        let linked = fs::hard_link(&tmp, &file);
+        let _ = fs::remove_file(&tmp);
+        linked
+    };
     for _ in 0..3 {
-        match OpenOptions::new().write(true).create_new(true).open(&file) {
-            Ok(mut f) => {
-                writeln!(f, "{} 0", std::process::id())?;
-                return Ok(Ok(Lock { file }));
-            }
+        match take() {
+            Ok(()) => return Ok(Ok(Lock { file })),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 let pids = lock_pids(&file);
                 let live: Vec<u32> = pids.iter().copied().filter(|&p| alive(p)).collect();
@@ -666,13 +689,7 @@ fn acquire(dir: &Path) -> Result<std::result::Result<Lock, Vec<u32>>> {
                 if still_stale {
                     let _ = fs::remove_file(&file);
                 }
-                let got = still_stale
-                    && OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&file)
-                        .and_then(|mut f| writeln!(f, "{} 0", std::process::id()))
-                        .is_ok();
+                let got = still_stale && take().is_ok();
                 let _ = fs::remove_dir(&steal);
                 if got {
                     return Ok(Ok(Lock { file }));
@@ -1371,11 +1388,18 @@ fn find_id(paths: &Paths, q: Option<&str>) -> Result<String> {
                 .ok()
             };
             let here_common = here.as_deref().and_then(common);
-            all.iter()
-                .find(|t| here_common.is_some() && common(&t.repo) == here_common)
-                .or(all.first())
-                .map(|t| t.id.clone())
-                .ok_or_else(|| anyhow!("no tickets yet; start one with tack loop <brief>"))
+            // Inside a project, only its own tickets: another project's ticket would mislead.
+            let found = match &here_common {
+                Some(_) => all.iter().find(|t| common(&t.repo) == here_common),
+                None => all.first(),
+            };
+            found.map(|t| t.id.clone()).ok_or_else(|| match here {
+                Some(h) => anyhow!(
+                    "no tickets for {}; start one with tack loop <brief>, or name one (tack loop status lists all)",
+                    h.display()
+                ),
+                None => anyhow!("no tickets yet; start one with tack loop <brief>"),
+            })
         }
     }
 }

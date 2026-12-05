@@ -53,6 +53,16 @@ default = ["claude", "pi", "agy"]
 group = ""
 
 [[skill]]
+name = "ticket"
+description = "/ticket: one ticket to a checked change (tack loop)"
+source = "own"
+path = "ticket"
+rev = ""
+harnesses = ["claude", "pi", "agy"]
+default = ["claude", "pi", "agy"]
+group = ""
+
+[[skill]]
 name = "onboard"
 description = "Starts a session from git, epics and the last handoff"
 source = "own"
