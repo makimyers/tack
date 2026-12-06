@@ -58,7 +58,8 @@ If the machine is fresh, finish the host and model setup:
   3. Download the pinned Qwen4 Q8_0 weights if tack doctor flags them (~57 GiB):
      uvx --from 'huggingface_hub[hf_xet]' hf download $AVALON_MODEL --revision $AVALON_REVISION --local-dir ~/Avalon-models/Qwen4-35B-A3B-GGUF --include 'Q8_0/*' mmproj-BF16.gguf
      Then build the default uncensored Q4E from Heretic v2 (40.5 GB download, ~8 min; steps in
-     ~/Projects/fork-avalon/local/README.md, section "Uncensored Q4E from Heretic v2").
+     ~/Projects/fork-avalon/local/README.md, section "Uncensored Q4E from Heretic v2"), and its faster MTP draft file:
+     cd ~/Projects/fork-avalon && ~/Projects/fork-strata/.venv/bin/python local/qwen4-mtp-frspec.py ~/Avalon-models/Qwen4-35B-A3B-Heretic-v2-GGUF/Q4E/Qwen4-35B-A3B-Uncensored-Heretic-v2-Q4E-00001-of-00002.gguf local/qwen4-token-counts.json.gz ~/Avalon-models/Qwen4-35B-A3B-Heretic-v2-GGUF/Q4E/mtp-frspec-32k-q8.gguf
   4. Install Godot 4.7.2 (Flathub org.godotengine.Godot), then open game-brilliant/game.
      Configure Claude Code from the Godot AI panel if you use that integration.
 EOF
