@@ -598,7 +598,7 @@ fn print_plan(paths: &Paths, t: &Ticket) {
     println!("worktree {}  (branch {})", t.worktree.display(), t.branch);
     if !t.protect.is_empty() {
         println!(
-            "guarded  {} (an edit here needs your review)",
+            "guarded  {} (changes here need your review)",
             t.protect.join(", ")
         );
     }
@@ -1103,20 +1103,35 @@ fn commit(t: &Ticket, msg: &str) -> Result<String> {
 }
 
 fn touched_guarded(t: &Ticket) -> Result<Vec<String>> {
-    let changed = git(&t.worktree, &["diff", "--name-only", &t.base, "HEAD"])?;
-    Ok(changed
-        .lines()
-        .filter(|f| {
-            t.protect.iter().any(|p| {
-                if p.ends_with('/') {
-                    f.starts_with(p.as_str())
-                } else {
-                    *f == p
-                }
-            })
-        })
-        .map(String::from)
-        .collect())
+    // Show a rename as a removal and an addition so both paths are checked.
+    let changed = git(
+        &t.worktree,
+        &[
+            "diff",
+            "--no-renames",
+            "--name-status",
+            "-z",
+            &t.base,
+            "HEAD",
+            "--",
+        ],
+    )?;
+    let mut fields = changed.split_terminator('\0');
+    let mut guarded = Vec::new();
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        if t.protect
+            .iter()
+            .any(|p| path == p || (p.ends_with('/') && path.starts_with(p)))
+        {
+            let action = match status {
+                "A" => "added",
+                "D" => "deleted",
+                _ => "edited",
+            };
+            guarded.push(format!("{action} {path}"));
+        }
+    }
+    Ok(guarded)
 }
 
 fn tail(file: &Path, n: usize) -> String {
@@ -1152,7 +1167,7 @@ fn check(paths: &Paths, t: &mut Ticket) -> Result<Option<i32>> {
     if !guarded.is_empty() && !t.approved_check_edits {
         t.status = "review".into();
         t.reason = format!(
-            "the worker edited guarded check files ({}); a ticket cannot pass by changing its own check",
+            "guarded check files changed ({}); a ticket cannot pass by changing its own check",
             guarded.join(", ")
         );
         t.event(t.reason.clone());
@@ -1438,9 +1453,25 @@ fn shown_status(paths: &Paths, t: &Ticket) -> String {
     }
 }
 
-fn try_hint(t: &Ticket) -> String {
+fn try_hint(t: &Ticket) -> Option<String> {
     let wt = &t.worktree;
-    if wt.join("game/project.godot").is_file() {
+    let candidate = t.verified.as_deref()?;
+    if git_ok(
+        wt,
+        &[
+            "diff",
+            "--quiet",
+            &t.base,
+            candidate,
+            "--",
+            ".",
+            ":(exclude)tools",
+            ":(exclude)*.sh",
+        ],
+    ) {
+        return None;
+    }
+    Some(if wt.join("game/project.godot").is_file() {
         format!("godot --path {}/game", wt.display())
     } else if wt.join("project.godot").is_file() {
         format!("godot --path {}", wt.display())
@@ -1453,7 +1484,7 @@ fn try_hint(t: &Ticket) -> String {
         format!("cd {} && {flutter} run -d linux", wt.display())
     } else {
         format!("cd {}", wt.display())
-    }
+    })
 }
 
 fn print_status(paths: &Paths, t: &Ticket, full_log: bool) {
@@ -1531,8 +1562,8 @@ fn print_status(paths: &Paths, t: &Ticket, full_log: bool) {
     }
     let next = match st.as_str() {
         "passed" => format!(
-            "review with `tack loop diff {id}`, try it with `{}`, then merge {} yourself",
-            try_hint(t),
+            "review with `tack loop diff {id}`{}, then merge {} yourself",
+            try_hint(t).map(|cmd| format!(", try it with `{cmd}`")).unwrap_or_default(),
             t.branch,
             id = t.id
         ),

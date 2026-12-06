@@ -739,20 +739,7 @@ fn loop_repo(env: &Env) -> PathBuf {
     .unwrap();
     fs::write(repo.join("tools/verify/final.sh"), "test ! -e extra.txt\n").unwrap();
     git(&repo, &["init", "-q", "-b", "dev"]);
-    git(&repo, &["add", "."]);
-    git(
-        &repo,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "-q",
-            "-m",
-            "fixture",
-        ],
-    );
+    commit_fixture(&repo, &["."]);
     let head = git(&repo, &["rev-parse", "HEAD"]);
     git(&repo, &["update-ref", "refs/remotes/origin/dev", &head]);
     fs::write(repo.join("notes.txt"), "mine, unsaved\n").unwrap();
@@ -780,6 +767,9 @@ case "$prompt" in
   *)
     case "${FAKE_MODE:-}" in
       crash) echo partial > move.txt; echo "worker crashed" >&2; exit 4 ;;
+      tools) echo 'echo playable' > tools/play.sh ;;
+      mixed) echo 'echo playable' > tools/play.sh; echo climb > game/move.gd ;;
+      guarded) echo 'echo playable' > tools/verify/playable.sh ;;
       cheat) printf 'exit 0\n' > tools/verify/move.sh ;;
       *) echo wrong > move.txt ;;
     esac ;;
@@ -824,6 +814,225 @@ fn show(out: &Output) -> String {
 }
 
 const CHECK: &str = "sh tools/verify/move.sh";
+
+fn commit_fixture(repo: &Path, paths: &[&str]) {
+    let mut add = vec!["add", "--"];
+    add.extend(paths);
+    git(repo, &add);
+    git(
+        repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    );
+}
+
+const PLAY_CHECK: &str = "sh check-play.sh";
+const PLAY_TEST: &str = "test \"$(sh tools/play.sh)\" = playable\n";
+
+#[test]
+fn loop_starts_from_an_independent_check_without_switching_the_checkout() {
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let original = git(&repo, &["rev-parse", "HEAD"]);
+    let args = ["loop", "Add tools/play.sh", "--check", PLAY_CHECK];
+    let missing = loop_cmd(&env, &repo, &args, "tools");
+    assert_eq!(missing.status.code(), Some(2), "{}", show(&missing));
+    assert!(!env.home.join("worker-run-0").exists());
+
+    let prep = env.root.join("check-prep");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            prep.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    fs::write(prep.join("check-play.sh"), PLAY_TEST).unwrap();
+    commit_fixture(&prep, &["check-play.sh"]);
+    let base = git(&prep, &["rev-parse", "HEAD"]);
+    let mut args = args.to_vec();
+    args.extend(["--base", &base]);
+    let out = loop_cmd(&env, &repo, &args, "tools");
+    assert!(out.status.success(), "{}", show(&out));
+    git(&repo, &["worktree", "remove", prep.to_str().unwrap()]);
+    let t = ticket_json(&env);
+    assert_eq!(t["baseline"][PLAY_CHECK], 1);
+    assert_eq!(t["results"][PLAY_CHECK], 0);
+    assert_eq!(
+        git(
+            &repo,
+            &["diff", "--name-only", &base, t["branch"].as_str().unwrap()]
+        ),
+        "tools/play.sh"
+    );
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), original);
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "dev");
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "M notes.txt");
+}
+
+#[test]
+fn loop_reports_a_new_guarded_file_before_running_the_candidate_check() {
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    let out = loop_cmd(
+        &env,
+        &repo,
+        &["loop", "Add playable.sh", "--check", CHECK],
+        "guarded",
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", show(&out));
+    let t = ticket_json(&env);
+    assert_eq!(t["status"], "review");
+    assert!(t["results"].as_object().unwrap().is_empty());
+    assert!(
+        t["reason"]
+            .as_str()
+            .unwrap()
+            .contains("added tools/verify/playable.sh"),
+        "{}",
+        t["reason"]
+    );
+}
+
+fn tools_project(repo: &Path) {
+    fs::create_dir(repo.join("game")).unwrap();
+    fs::write(repo.join("game/project.godot"), "").unwrap();
+    fs::write(repo.join("check-play.sh"), PLAY_TEST).unwrap();
+    fs::write(repo.join("lint.sh"), "sh -n tools/play.sh\n").unwrap();
+    fs::write(
+        repo.join("game-studio.json"),
+        r#"{"verify":"sh tools/verify/final.sh","capture":"cp move.txt \"$TACK_SHOTS/move.png\""}"#,
+    )
+    .unwrap();
+    commit_fixture(
+        repo,
+        &["game", "check-play.sh", "lint.sh", "game-studio.json"],
+    );
+}
+
+#[test]
+fn loop_runs_the_selected_final_gate_on_a_scripts_only_ticket() {
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    tools_project(&repo);
+    let args = ["loop", "Add tools/play.sh", "--check", PLAY_CHECK];
+    let full = loop_cmd(&env, &repo, &args, "tools");
+    assert!(full.status.success(), "{}", show(&full));
+    assert_eq!(ticket_json(&env)["results"]["sh tools/verify/final.sh"], 0);
+
+    let mut args = args.to_vec();
+    args.extend(["--final-check", "sh lint.sh"]);
+    let out = loop_cmd(&env, &repo, &args, "tools");
+    assert!(out.status.success(), "{}", show(&out));
+    assert!(stdout(&out).contains("final check on"), "{}", show(&out));
+    assert!(stdout(&out).contains("final: sh lint.sh → candidate exit 0"));
+    assert!(!stdout(&out).contains("tools/verify/final.sh"));
+}
+
+#[test]
+fn loop_pictures_allow_native_file_review_and_can_be_skipped_for_tools() {
+    use serde_json::json;
+
+    let env = Env::new();
+    loop_worker(&env);
+    let repo = loop_repo(&env);
+    tools_project(&repo);
+    let args = ["loop", "Add tools/play.sh", "--check", PLAY_CHECK];
+    let out = loop_cmd(&env, &repo, &args, "tools");
+    assert!(out.status.success(), "{}", show(&out));
+    assert!(stdout(&out).contains("(1 of the base, 1 of the candidate)"));
+    let t = ticket_json(&env);
+    let shots = env
+        .home
+        .join(".tack/loops")
+        .join(t["id"].as_str().unwrap())
+        .join("shots");
+    let base = shots.join("base/move.png");
+    let candidate = shots.join("candidate/move.png");
+    for (tool, input, expected) in [
+        (
+            "Bash",
+            json!({"command": format!("ls {}", shots.display())}),
+            2,
+        ),
+        (
+            "Bash",
+            json!({"command": format!("cmp {} {}", base.display(), candidate.display())}),
+            2,
+        ),
+        ("Glob", json!({"path": shots, "pattern": "**/*.png"}), 0),
+        ("Read", json!({"file_path": base}), 0),
+        ("Read", json!({"file_path": candidate}), 0),
+        (
+            "Write",
+            json!({"file_path": candidate, "content": "changed"}),
+            2,
+        ),
+    ] {
+        let call = json!({"tool_name": tool, "tool_input": input, "cwd": repo});
+        let verdict = env.run_with_path(
+            &["guard", "--harness", "claude"],
+            &env.shims,
+            &call.to_string(),
+        );
+        assert_eq!(
+            verdict.status.code(),
+            Some(expected),
+            "{call}: {}",
+            show(&verdict)
+        );
+    }
+    assert_eq!(fs::read(base).unwrap(), fs::read(candidate).unwrap());
+
+    let mut args = args.to_vec();
+    args.extend(["--capture", "none"]);
+    let skipped = loop_cmd(&env, &repo, &args, "tools");
+    assert!(skipped.status.success(), "{}", show(&skipped));
+    assert!(!stdout(&skipped).contains("taking pictures"));
+    let shots_folders = fs::read_dir(env.home.join(".tack/loops"))
+        .unwrap()
+        .map(|ticket| ticket.unwrap().path().join("shots"))
+        .filter(|dir| dir.exists())
+        .count();
+    assert_eq!(shots_folders, 1);
+}
+
+#[test]
+fn loop_uses_the_ticket_diff_for_the_next_step_in_a_game_repo() {
+    for (mode, launches_game) in [("tools", false), ("mixed", true)] {
+        let env = Env::new();
+        loop_worker(&env);
+        let repo = loop_repo(&env);
+        tools_project(&repo);
+        let out = loop_cmd(
+            &env,
+            &repo,
+            &["loop", "Add tools/play.sh", "--check", PLAY_CHECK],
+            mode,
+        );
+        assert!(out.status.success(), "{}", show(&out));
+        let output = stdout(&out);
+        let next = output
+            .lines()
+            .find(|line| line.starts_with("next:"))
+            .unwrap();
+        assert!(next.contains("tack loop diff"), "{next}");
+        assert_eq!(next.contains("godot --path"), launches_game, "{next}");
+    }
+}
 
 #[test]
 fn loop_rejects_a_bad_edit_and_repairs_it_from_the_real_failure() {
@@ -1086,7 +1295,7 @@ fn loop_makes_worker_and_check_failures_visible() {
     assert!(t["reason"]
         .as_str()
         .unwrap()
-        .contains("tools/verify/move.sh"));
+        .contains("edited tools/verify/move.sh"));
 }
 
 #[test]
@@ -1205,20 +1414,7 @@ fn loop_takes_before_and_after_pictures_and_clean_removes_finished_tickets() {
         fs::Permissions::from_mode(0o755),
     )
     .unwrap();
-    git(&repo, &["add", "scripts/capture"]);
-    git(
-        &repo,
-        &[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "-q",
-            "-m",
-            "capture",
-        ],
-    );
+    commit_fixture(&repo, &["scripts/capture"]);
     let out = loop_cmd(&env, &repo, &["loop", "Fix move.txt", "--check", CHECK], "");
     assert_eq!(out.status.code(), Some(0), "{}", show(&out));
     assert!(
