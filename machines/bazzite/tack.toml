@@ -4,6 +4,17 @@
 # Switched via Model Deck's headless CLI so switching stops the old model cleanly and keeps the tray icon in sync.
 
 [[local_models]]
+id = "qwen4-unc"
+name = "Qwen4 35B-A3B Uncensored Q4E · Avalon 512K"
+label = "Qwen4 Uncensored Q4E 512K"
+up = ["/var/home/maki/Projects/tool-model-deck/bin/model-deck", "up", "qwen4-unc"]
+down = ["/var/home/maki/Projects/tool-model-deck/bin/model-deck", "down"]
+base_url = "http://127.0.0.1:8080/v1"
+model = "qwen4-35b-a3b-uncensored"
+context = 524288
+vision = true
+
+[[local_models]]
 id = "qwen4"
 name = "Qwen4 35B-A3B Q8_0 · Avalon 512K"
 label = "Qwen4 Q8 512K"

@@ -17,8 +17,8 @@ are still machine setup steps. The script prints their commands.
 | File | Goes to | What |
 |---|---|---|
 | `dependencies.lock` + `patches/` | `~/Projects/` | Exact source pins, with a verified overlay for T3 |
-| `versions.env` + `avalon-weights.tsv` | Bazzite restore and `tack doctor` | Pinned T3, Node, pnpm, Pi, and the Qwen4 Q8_0 weight revision and checksums |
-| `tack.toml` | `~/.tack/tack.toml` | local models: Qwen4 35B-A3B Q8_0 on Avalon (default, 512K) and Brilliance (uncensored), port 8080 |
+| `versions.env` + `avalon-weights.tsv` | Bazzite restore and `tack doctor` | Pinned T3, Node, pnpm, Pi, the Qwen4 Q8_0 weight revision and the Q4E checksum |
+| `tack.toml` | `~/.tack/tack.toml` | local models, all on port 8080: Qwen4 35B-A3B Uncensored Q4E (default, 512K), Qwen4 Q8_0 (512K) and Brilliance |
 | `tack.desktop` | `~/.local/share/applications/` | the **Tack** app-menu item (`tack open` in a Konsole window) |
 | `t3-fork.sh` | `~/.t3/runtime/versions/0.1.13-maki.2/` + global `t3` | builds and installs the T3 Code fork (stock npm `t3` lacks its changes) |
 | `pi-mcp.json` | `~/.pi/agent/mcp.json` | Godot AI for pi, loaded only when a task searches for it |
@@ -54,7 +54,7 @@ are still machine setup steps. The script prints their commands.
 |---|---|---|
 | Skills, guard, rules, T3 Code + pi + Claude Code wiring, local model switch | `tack` | the authority; change things here, then `tack install` |
 | T3 Code fork (pi model name, reply speed in tok/s) | `t3code` (clone: `~/Projects/fork-t3code`) | `sh machines/bazzite/t3-fork.sh` builds and installs it |
-| Avalon (the local model server, Qwen4 Q8_0, 512K) | `fork-avalon` (`local/`) | `local/qwen4-35b` via `model-deck up qwen4` |
+| Avalon (the local model server, Qwen4, 512K) | `fork-avalon` (`local/`) | `local/qwen4-35b-uncensored` / `local/qwen4-35b` via `model-deck up qwen4-unc` / `qwen4` |
 | ROCm SDK the Avalon build links | `fork-strata` (`.venv`, made by `setup.sh`) | also Strata's own models |
 | Model Deck (test bench for other models) | `tool-model-deck` | tray app, autostarts |
 | game-studio CLI and Godot verify kit | `tool-claude-setup` | used by the `game-studio` skill |
