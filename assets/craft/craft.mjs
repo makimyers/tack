@@ -1,6 +1,8 @@
-// tack craft helper, run by `tack look` and `tack review` (written by tack; no dependencies).
+// tack craft helper, run by `tack look`, `tack judge`, `tack blender` and `tack asset` (written by tack; no dependencies).
 //   look <url|file|dir> [--out DIR] [--shots N] [--every MS] [--wait MS] [--size WxH] [--orbit] [--gpu]
-//   review <QUALITY.md> <image>... [--model NAME]
+//   judge <QUALITY.md> <image>... [--ref "subject" | --ref photo.jpg] [--local | --claude] [--model NAME]
+//   blender <script.py> [args...]
+//   asset search <query> [--count N] | asset get <sketchfab uid or url> [--out DIR]
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -272,30 +274,245 @@ async function look(argv) {
   process.exit(bad ? 1 : 0);
 }
 
-// ---------- review ----------
+// ---------- judge ----------
+// The builder never grades its own work: the judge is a different model (Claude by default) in a
+// fresh context, told only that a contractor delivered this. It first describes what it literally
+// sees, then answers yes/no questions per check, then scores against fixed anchors and, when given,
+// a photo of the real thing. Its verdict, not the builder's opinion, decides whether the work passes.
 
-function review(argv) {
-  const o = parse(argv, { model: "" });
-  const [brief, ...images] = o._.map((p) => path.resolve(p));
-  if (!brief || !images.length) die("usage: tack review <QUALITY.md> <screenshot.png>... [--model opus|sonnet]");
-  for (const f of [brief, ...images]) if (!fs.existsSync(f)) die(`review: ${f} does not exist`);
-  const model = o.model || process.env.TACK_REVIEW_MODEL || "opus";
-  const prompt = [
-    "You are a demanding art director and senior engineer at a top studio, reviewing work a weaker model made.",
-    `Read the brief: ${brief} (the ask, the reference for what top work looks like, and the checks).`,
-    `Then open and study each screenshot: ${images.join(" ")}`,
-    "Score every check 0-10 against the reference, not against effort; 8 means a professional would accept it.",
-    "Then list the 5 fixes that would raise the scores most, most important first. Make each concrete enough to do: what to change, which technique, asset or setting, and what it should look like after.",
-    "Flag anything that contradicts the ask (for example a stylised look when realistic was asked) and any claim in the brief the pictures do not back up.",
-    "Plain text, under 300 words, no preamble.",
+const VERDICT_DIR = process.env.TACK_CRAFT_DIR || path.join(os.homedir(), ".cache", "tack", "craft");
+const ANCHORS = "Score anchors: 0-2 = blocks, boxes or primitives stuck together, a toy; 3-4 = recognisable but crude (seams, cut-off ends, wrong proportions); 5-6 = decent hobby or indie work; 7 = good, with clear flaws a professional would send back; 8 = a professional studio would ship it; 9-10 = hard to tell from the reference.";
+
+// The judge sees the bar, not the history: the builder's own round scores and earlier verdicts are
+// cut out so they cannot anchor it.
+function cleanBrief(text) {
+  const out = [];
+  let skip = false;
+  for (const line of text.split("\n")) {
+    if (/^#{1,3}\s/.test(line)) skip = /^#{1,3}\s*(round\b|judge verdict|review\b|scores?\b|verdict\b)/i.test(line);
+    if (!skip) out.push(line);
+  }
+  return out.join("\n").trim();
+}
+
+function judgePrompt(brief, images, refs) {
+  return [
+    "You are the final quality judge at a top studio. A contractor delivered the work shown in the screenshots. You are rewarded for accurate, harsh judgement, never for kindness; the contractor's own claims count for nothing.",
+    "",
+    "THE BRIEF (the ask, what top work looks like, and the checks):",
+    brief.trim(),
+    "",
+    refs.length ? `REFERENCE photos of the real subject: ${refs.join(" ")}` : "No reference photo was given: compare against what the real subject looks like.",
+    `SCREENSHOTS of the delivered work: ${images.join(" ")}`,
+    "",
+    "Do this in order:",
+    "1. LOOK: for each screenshot, describe in plain words what is literally there: shapes, joins, silhouette, surfaces, light, anything broken. Describe, do not judge yet. If it looks like boxes, slabs or primitives, say so.",
+    "2. COMPARE: put the work next to the reference (or the real subject) and list every visible difference in proportion, shape and surface.",
+    "3. CHECKS: for each check in the brief, answer 2 to 4 concrete yes/no questions that decide it, then give a score. " + ANCHORS,
+    "4. FIXES: the 5 changes that would raise the lowest scores most, most important first, each concrete enough to do (what to change, which technique, what it should look like after). If the approach itself caps the result (for example a box-built body), the first fix is to change the approach and name the better one.",
+    "",
+    'End with exactly one fenced ```json block: {"scores": {"<short check name>": <0-10>}, "pass": <true only if every score is 8 or more>, "fixes": ["..."], "summary": "<one sentence>"}',
   ].join("\n");
-  const r = spawnSync("claude", ["-p", prompt, "--model", model, "--allowedTools", "Read", "--output-format", "text"], { cwd: path.dirname(brief), encoding: "utf8", timeout: 600000, maxBuffer: 1 << 24 });
-  if (r.error?.code === "ENOENT") die("review: Claude Code (`claude`) is not installed; skip this step and say so");
-  if (r.status !== 0) die(`review: claude failed (exit ${r.status}): ${(r.stderr || r.stdout || "").trim().slice(0, 500)}`);
-  console.log(r.stdout.trim());
+}
+
+function parseVerdict(text) {
+  const blocks = [...text.matchAll(/```json\s*([\s\S]*?)```/g)];
+  const raw = blocks.length ? blocks[blocks.length - 1][1] : (text.match(/\{[\s\S]*"scores"[\s\S]*\}/) || [""])[0];
+  try {
+    const v = JSON.parse(raw);
+    const scores = Object.values(v.scores || {}).map(Number);
+    v.pass = scores.length > 0 && scores.every((n) => n >= 8);
+    return v;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchRefs(query, dir) {
+  const api = "https://commons.wikimedia.org/w/api.php?action=query&format=json&generator=search&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url|mime&iiurlwidth=1024&gsrsearch=" + encodeURIComponent(`${query} filetype:bitmap -drawing -sketch -painting -illustration -engraving -diagram -map`);
+  const out = [];
+  try {
+    const res = await fetch(api, { headers: { "user-agent": "tack-craft/1.0 (reference photo lookup)" } });
+    const pages = Object.values((await res.json()).query?.pages || {}).sort((a, b) => a.index - b.index);
+    for (const p of pages) {
+      const info = p.imageinfo?.[0];
+      if (!info || info.mime !== "image/jpeg") continue; // photos, not drawings or diagrams
+      const img = await fetch(info.thumburl || info.url, { headers: { "user-agent": "tack-craft/1.0" } });
+      if (!img.ok) continue;
+      const file = path.join(dir, `ref-${out.length + 1}.jpg`);
+      fs.writeFileSync(file, Buffer.from(await img.arrayBuffer()));
+      out.push(file);
+      if (out.length >= 2) break;
+    }
+  } catch {}
+  return out;
+}
+
+function judgeWithClaude(prompt, cwd, model) {
+  const r = spawnSync("claude", ["-p", prompt, "--model", model, "--allowedTools", "Read", "--output-format", "text"], { cwd, encoding: "utf8", timeout: 900000, maxBuffer: 1 << 24 });
+  if (r.error?.code === "ENOENT") return { error: "claude not installed" };
+  if (r.status !== 0) return { error: `claude failed (exit ${r.status}): ${(r.stderr || r.stdout || "").trim().slice(0, 300)}` };
+  return { text: r.stdout.trim() };
+}
+
+async function judgeWithLocal(prompt, images, refs) {
+  const base = (process.env.TACK_JUDGE_URL || "http://127.0.0.1:8080/v1").replace(/\/$/, "");
+  let model;
+  try {
+    model = (await (await fetch(`${base}/models`)).json()).data?.[0]?.id;
+  } catch {
+    return { error: `no local model answering at ${base}` };
+  }
+  const img = (f) => ({ type: "image_url", image_url: { url: `data:image/${f.endsWith(".png") ? "png" : "jpeg"};base64,${fs.readFileSync(f).toString("base64")}` } });
+  const content = [{ type: "text", text: prompt }];
+  for (const f of refs) content.push({ type: "text", text: `Reference photo ${path.basename(f)}:` }, img(f));
+  for (const f of images) content.push({ type: "text", text: `Screenshot ${path.basename(f)}:` }, img(f));
+  const ask = async (messages, max_tokens) => {
+    const res = await fetch(`${base}/chat/completions`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, messages, temperature: 0.2, max_tokens }) });
+    const j = await res.json();
+    return (j.choices?.[0]?.message?.content || "").trim() || JSON.stringify(j).slice(0, 300);
+  };
+  try {
+    const messages = [{ role: "user", content }];
+    let text = await ask(messages, 16000);
+    // A long analysis can run out before the verdict: ask for the JSON on its own.
+    if (!parseVerdict(text)) {
+      messages.push({ role: "assistant", content: text }, { role: "user", content: 'Now give only the final fenced ```json block: {"scores": {...}, "pass": ..., "fixes": [...], "summary": "..."}' });
+      text += "\n\n" + (await ask(messages, 3000));
+    }
+    return { text };
+  } catch (e) {
+    return { error: `local judge failed: ${e.message}` };
+  }
+}
+
+async function judge(argv) {
+  const o = parse(argv, { model: "", ref: "", local: "bool", claude: "bool" });
+  const [brief, ...images] = o._.map((p) => path.resolve(p));
+  if (!brief || !images.length) die('usage: tack judge <QUALITY.md> <screenshot.png>... [--ref "horse side view" | --ref photo.jpg] [--local | --claude] [--model opus]');
+  for (const f of [brief, ...images]) if (!fs.existsSync(f)) die(`judge: ${f} does not exist`);
+  const shotsDir = path.dirname(images[0]);
+  let refs = [];
+  if (o.ref && fs.existsSync(o.ref)) refs = [path.resolve(o.ref)];
+  else if (o.ref) {
+    refs = await fetchRefs(o.ref, shotsDir);
+    if (!refs.length) console.log(`judge: no reference photo found for "${o.ref}"; judging without one`);
+  }
+  const prompt = judgePrompt(cleanBrief(fs.readFileSync(brief, "utf8")), images, refs);
+  const useClaude = !o.local && (o.claude || spawnSync("sh", ["-c", "command -v claude"]).status === 0);
+  const by = useClaude ? `Claude ${o.model || process.env.TACK_JUDGE_MODEL || process.env.TACK_REVIEW_MODEL || "opus"}` : "local model (fresh context)";
+  let r = useClaude ? judgeWithClaude(prompt, path.dirname(brief), o.model || process.env.TACK_JUDGE_MODEL || process.env.TACK_REVIEW_MODEL || "opus") : await judgeWithLocal(prompt, images, refs);
+  if (r.error && useClaude && !o.claude) {
+    console.log(`judge: ${r.error}; using the local model instead`);
+    r = await judgeWithLocal(prompt, images, refs);
+  }
+  if (r.error) die(`judge: ${r.error}`, 1);
+  const v = parseVerdict(r.text);
+  console.log(r.text.replace(/```json[\s\S]*?```\s*$/, "").trim());
+  if (!v) die("judge: the judge gave no readable scores; run it again", 1);
+  const record = { time: Date.now(), by, brief, images, refs, ...v };
+  fs.mkdirSync(VERDICT_DIR, { recursive: true });
+  fs.writeFileSync(path.join(VERDICT_DIR, "verdict.json"), JSON.stringify(record, null, 2));
+  const lines = Object.entries(v.scores).map(([k, n]) => `${k} ${n}/10`).join(", ");
+  fs.appendFileSync(brief, `\n## Judge verdict (${new Date().toISOString().slice(0, 16)}, ${by}): ${v.pass ? "PASS" : "FAIL"}\nScores: ${lines}\n${(v.fixes || []).map((f, i) => `${i + 1}. ${f}`).join("\n")}\n`);
+  console.log(`\nverdict: ${v.pass ? "PASS" : "FAIL"} (${by}) — ${lines}`);
+  if (!v.pass) console.log("Do the fixes above, take new screenshots with tack look, then run tack judge again. Your own scores do not count.");
+  process.exit(v.pass ? 0 : 1);
+}
+
+// ---------- blender ----------
+// Runs Blender headless (native or Flathub) on a Python script, for organic models: build, export GLB, render a preview.
+function blender(argv) {
+  // `tack blender creature ...` runs the built-in smooth-creature builder (see the craft skill).
+  const script = argv[0] === "creature" && process.env.TACK_CREATURE_PY ? process.env.TACK_CREATURE_PY : argv[0];
+  if (!script || !fs.existsSync(script)) die("usage: tack blender <script.py | creature> [args for the script...]");
+  const native = spawnSync("sh", ["-c", "command -v blender"], { encoding: "utf8" }).stdout.trim();
+  const flatpak = !native && spawnSync("sh", ["-c", "flatpak info org.blender.Blender >/dev/null 2>&1"]).status === 0;
+  if (!native && !flatpak) die("blender: Blender is not installed. Fix: flatpak install flathub org.blender.Blender (or your package manager)");
+  const args = ["-b", "--factory-startup", "--python", path.resolve(script), "--", ...argv.slice(argv[1] === "--" ? 2 : 1)];
+  // The flatpak launcher cds into /app/blender: call the binary directly so relative paths (--out shots/x) where you are.
+  const cmd = native ? [native, ...args] : ["flatpak", "run", "--filesystem=home", "--filesystem=/tmp", "--command=sh", "org.blender.Blender", "-c", 'cd "$0" && exec /app/blender/blender "$@"', process.cwd(), ...args];
+  const r = spawnSync(cmd[0], cmd.slice(1), { encoding: "utf8", maxBuffer: 1 << 26, timeout: 1800000 });
+  const out = (r.stdout || "") + (r.stderr || "");
+  // Drop Blender's banner and per-tile render progress; keep the script's prints and every error.
+  const noise = /^(Blender \d|Read prefs|Read blend|Fra:\d|\d\d:\d\d:\d\d \| INFO: (?!Finished)|Color management:|Warning: .*fontconfig|I\d+ .*(oiio|OpenImageDenoise)|$)/;
+  console.log(out.split("\n").filter((l) => !noise.test(l.trim())).slice(-80).join("\n"));
+  process.exit(r.status ?? 1);
+}
+
+// ---------- asset ----------
+// Real models beat models built from code: a scanned or sculpted asset is how studios get
+// "realistic". Search is public; download needs the owner's Sketchfab API token (free account,
+// https://sketchfab.com/settings/password), from $SKETCHFAB_API_TOKEN or ~/.config/tack/sketchfab-token.
+
+function sketchfabToken() {
+  if (process.env.SKETCHFAB_API_TOKEN) return process.env.SKETCHFAB_API_TOKEN.trim();
+  try {
+    return fs.readFileSync(path.join(os.homedir(), ".config", "tack", "sketchfab-token"), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+async function asset(argv) {
+  const [sub, ...more] = argv;
+  const o = parse(more, { count: "", out: "", thumbs: "" });
+  if (sub === "search") {
+    const q = o._.join(" ");
+    if (!q) die("usage: tack asset search <what> [--count 10]");
+    const url = `https://api.sketchfab.com/v3/search?type=models&downloadable=true&count=${o.count || 10}&q=${encodeURIComponent(q)}`;
+    const j = await (await fetch(url)).json();
+    const rows = (j.results || []).map((m) => ({ uid: m.uid, name: m.name, licence: m.license?.label || "?", faces: m.faceCount, anims: m.animationCount, likes: m.likeCount, url: `https://sketchfab.com/3d-models/${m.uid}`, thumb: (m.thumbnails?.images || []).sort((a, b) => b.width - a.width).find((t) => t.width <= 1024)?.url }));
+    if (!rows.length) return console.log(`no downloadable models for "${q}"`);
+    if (o.thumbs) fs.mkdirSync(o.thumbs, { recursive: true });
+    for (const r of rows) {
+      let line = `${r.uid}  ${r.name}  | ${r.licence} | ${r.faces} faces | ${r.anims} animations | ${r.likes} likes | ${r.url}`;
+      if (o.thumbs && r.thumb) {
+        const f = path.join(o.thumbs, `${r.uid}.jpg`);
+        try {
+          fs.writeFileSync(f, Buffer.from(await (await fetch(r.thumb)).arrayBuffer()));
+          line += ` | thumbnail ${f}`;
+        } catch {}
+      }
+      console.log(line);
+    }
+    console.log(`\nLook at the thumbnails (--thumbs DIR saves them), pick the most realistic with a licence that fits, then: tack asset get <uid> --out assets/`);
+    console.log(sketchfabToken() ? "Download token: found." : "Download token: missing. Ask the owner once for a Sketchfab API token (https://sketchfab.com/settings/password) and to save it to ~/.config/tack/sketchfab-token.");
+    return;
+  }
+  if (sub === "get") {
+    const uid = (o._[0] || "").match(/([0-9a-f]{32})/)?.[1];
+    if (!uid) die("usage: tack asset get <sketchfab uid or url> [--out DIR]");
+    const token = sketchfabToken();
+    if (!token) die("asset: no Sketchfab token. Ask the owner for one (https://sketchfab.com/settings/password) saved to ~/.config/tack/sketchfab-token, or give them the model link to download by hand.", 1);
+    const info = await (await fetch(`https://api.sketchfab.com/v3/models/${uid}`)).json();
+    const dl = await fetch(`https://api.sketchfab.com/v3/models/${uid}/download`, { headers: { Authorization: `Token ${token}` } });
+    if (!dl.ok) die(`asset: download refused (${dl.status}): ${(await dl.text()).slice(0, 200)}`, 1);
+    const links = await dl.json();
+    const pick = links.glb || links.gltf;
+    if (!pick?.url) die(`asset: no glTF download offered for ${uid}`, 1);
+    const out = path.resolve(o.out || "assets", (info.slug || uid).slice(0, 60));
+    fs.mkdirSync(out, { recursive: true });
+    const buf = Buffer.from(await (await fetch(pick.url)).arrayBuffer());
+    if (links.glb) fs.writeFileSync(path.join(out, "model.glb"), buf);
+    else {
+      const zip = path.join(out, "model.zip");
+      fs.writeFileSync(zip, buf);
+      const r = spawnSync("unzip", ["-o", "-q", zip, "-d", out]);
+      if (r.status !== 0) die(`asset: could not unzip ${zip}`, 1);
+      fs.unlinkSync(zip);
+    }
+    const credit = `${info.name} by ${info.user?.displayName || info.user?.username} (${info.viewerUrl}), licence ${info.license?.label || "?"}`;
+    fs.writeFileSync(path.join(out, "CREDIT.txt"), credit + "\n");
+    console.log(`saved to ${out}\n${credit}\nPut that credit line in the project README.`);
+    return;
+  }
+  die("usage: tack asset search <what> | tack asset get <uid> [--out DIR]");
 }
 
 const [cmd, ...rest] = process.argv.slice(2);
 if (cmd === "look") await look(rest);
-else if (cmd === "review") review(rest);
-else die("usage: craft.mjs look|review ...");
+else if (cmd === "judge" || cmd === "review") await judge(rest);
+else if (cmd === "blender") blender(rest);
+else if (cmd === "asset") await asset(rest);
+else die("usage: craft.mjs look|judge|blender|asset ...");

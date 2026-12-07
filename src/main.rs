@@ -85,9 +85,31 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         args: Vec<String>,
     },
-    /// Claude scores a QUALITY.md bar against screenshots and lists the top fixes
-    #[command(after_help = "Example: tack review QUALITY.md shots/round-2/*.png [--model sonnet]")]
-    Review {
+    /// An independent judge scores screenshots against QUALITY.md and a reference photo (exit 0 = pass)
+    #[command(
+        visible_alias = "review",
+        after_help = "Example: tack judge QUALITY.md shots/round-2/*.png --ref \"horse side view\"\n\
+                  Options: --ref QUERY|IMAGE (reference photo), --local (the local model judges), --claude, --model NAME\n\
+                  Writes ~/.cache/tack/craft/verdict.json and appends the verdict to QUALITY.md."
+    )]
+    Judge {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
+    /// Find a real 3D model (Sketchfab search) and download it with the owner's token
+    #[command(
+        after_help = "Example: tack asset search \"horse rigged\"   then   tack asset get <uid> --out assets/\n\
+                  Download needs a Sketchfab API token in $SKETCHFAB_API_TOKEN or ~/.config/tack/sketchfab-token."
+    )]
+    Asset {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
+    /// Run a Blender Python script headless (native blender or the flatpak)
+    #[command(
+        after_help = "Example: tack blender creature --out horse.glb --shots shots/blender   (or your own script.py and its args)"
+    )]
+    Blender {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
         args: Vec<String>,
     },
@@ -242,7 +264,15 @@ fn main() {
             eprintln!("tack: {e:#}");
             1
         }),
-        Some(Cmd::Review { args }) => craft::helper("review", &args).unwrap_or_else(|e| {
+        Some(Cmd::Judge { args }) => craft::helper("judge", &args).unwrap_or_else(|e| {
+            eprintln!("tack: {e:#}");
+            1
+        }),
+        Some(Cmd::Blender { args }) => craft::helper("blender", &args).unwrap_or_else(|e| {
+            eprintln!("tack: {e:#}");
+            1
+        }),
+        Some(Cmd::Asset { args }) => craft::helper("asset", &args).unwrap_or_else(|e| {
             eprintln!("tack: {e:#}");
             1
         }),
@@ -277,7 +307,9 @@ fn dispatch(paths: &Paths, cmd: Option<Cmd>) -> Result<i32> {
         Some(Cmd::Guard { harness }) => Ok(guard_cmd(&harness)),
         Some(Cmd::CraftGate { .. }) => Ok(craft::gate_claude()),
         Some(Cmd::Look { args }) => craft::helper("look", &args),
-        Some(Cmd::Review { args }) => craft::helper("review", &args),
+        Some(Cmd::Judge { args }) => craft::helper("judge", &args),
+        Some(Cmd::Blender { args }) => craft::helper("blender", &args),
+        Some(Cmd::Asset { args }) => craft::helper("asset", &args),
     }
 }
 

@@ -1,4 +1,4 @@
-//! The `craft-gate` component and the `tack look` / `tack review` helpers.
+//! The `craft-gate` component and the `tack look` / `judge` / `blender` / `asset` helpers.
 //!
 //! A local model stops at the first version that runs. The gate keeps a run that changed files from
 //! ending until the model has looked at the result and scored it: in pi an extension
@@ -17,6 +17,8 @@ use crate::paths::{Harness, Paths};
 const EXTENSION: &str = include_str!("../assets/pi/tack-craft.ts");
 const EXT_MARKER: &str = "// tack-craft: written by tack.";
 const HELPER: &str = include_str!("../assets/craft/craft.mjs");
+/// The creature builder `tack blender creature` runs (also shipped in the craft skill).
+const CREATURE: &str = include_str!("../skills/craft/scripts/creature.py");
 const HOOK_TAG: &str = "craft-gate --harness claude";
 
 /// Turns the gate on or off for one agent; true when something changed.
@@ -142,13 +144,20 @@ fn set_stop_hook(paths: &Paths, on: bool) -> Result<bool> {
     Ok(true)
 }
 
-/// `tack look` and `tack review`: runs the embedded helper with Node.
+/// `tack look`, `judge`, `blender` and `asset`: runs the embedded helper with Node.
 pub fn helper(cmd: &str, args: &[String]) -> Result<i32> {
     let file = std::env::temp_dir().join(format!("tack-craft-{}.mjs", env!("CARGO_PKG_VERSION")));
     if fs::read_to_string(&file).ok().as_deref() != Some(HELPER) {
         fs::write(&file, HELPER).with_context(|| format!("writing {}", file.display()))?;
     }
+    let creature =
+        std::env::temp_dir().join(format!("tack-creature-{}.py", env!("CARGO_PKG_VERSION")));
+    if fs::read_to_string(&creature).ok().as_deref() != Some(CREATURE) {
+        fs::write(&creature, CREATURE)
+            .with_context(|| format!("writing {}", creature.display()))?;
+    }
     let status = std::process::Command::new("node")
+        .env("TACK_CREATURE_PY", &creature)
         .arg(&file)
         .arg(cmd)
         .args(args)
@@ -345,7 +354,7 @@ fn verdict(t: &Turn) -> Option<String> {
             "Run the result (or its tests) on real input since your last edit, and read the output.".into()
         });
     }
-    say.push("Score it 0-10 against what a top studio or expert would ship (the craft skill's QUALITY.md), fix anything below 8, then reply with a line `Checked: <how you looked> — scores <check: n/10, ...>`. Do not call it done, realistic or AAA while a check is below 8.".into());
+    say.push("Score it 0-10 against what a top studio or expert would ship (the craft skill's QUALITY.md), fix anything below 8; for visual work also run `tack judge QUALITY.md <shots> --ref \"<subject>\"` for an independent verdict. Then reply with a line `Checked: <how you looked> — scores <check: n/10, ...>`. Do not call it done, realistic or AAA while a check is below 8.".into());
     Some(say.join(" "))
 }
 

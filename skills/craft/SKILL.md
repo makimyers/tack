@@ -1,6 +1,6 @@
 ---
 name: craft
-description: Make the thing excellent, then prove it by looking at it. Use whenever the user asks you to create, build, make, design or generate something people will see or use (a 3D model or scene, a game, a page, an app, a UI, an animation, an image, an SVG, a tool), and always when they say realistic, AAA, beautiful, polished, pro or "the best". Sets a written quality bar, researches how experts do it, builds, looks at the real result with `tack look`, scores it harshly, fixes the worst flaw, and repeats until it passes.
+description: Make the thing excellent, then prove it by looking at it. Use whenever the user asks you to create, build, make, design or generate something people will see or use (a 3D model or scene, a game, a page, an app, a UI, an animation, an image, an SVG, a tool), and always when they say realistic, AAA, beautiful, polished, pro or "the best". Sets a written quality bar, picks an approach that can reach it (real assets first), builds, looks at the real result with `tack look`, and has an independent judge (`tack judge`, with a reference photo) decide; fixes what the judge names until it passes.
 ---
 
 # Craft: build it like a senior artist-engineer, then prove it
@@ -19,11 +19,20 @@ answer. Short replies, never short work: put the effort into the result, not int
 - **Kill list:** what would make an expert laugh (blank canvas, floating feet, placeholder boxes,
   default grey material, a console error, text overflow, an unasked-for stylised look).
 
-## 2. Research before you build (10 minutes, not 0)
+## 2. Pick an approach that can reach the bar (10 minutes, not 0)
 
 - How do experts get this result? Find 2 or 3 approaches, then pick the strongest that can run
   here. Never take the first thing that works.
-- Best assets first, and say where each came from and its licence. See `references/sources.md`.
+- **Realistic people, animals, vehicles, props: start from a real asset.** Studios scan or sculpt
+  them; nobody types them in. `tack asset search "horse rigged" --thumbs shots/assets` lists
+  downloadable Sketchfab models with licence, triangles, animations and a thumbnail: open the
+  thumbnails, pick the most realistic, `tack asset get <uid> --out assets/`. No token: ask the
+  owner once (the message says how), and meanwhile build the best fallback. See `references/sources.md`.
+- **Built from code** (no asset fits): one continuous organic surface, never boxes, slabs or
+  stuck-together primitives. `tack blender creature --out model.glb --shots shots/blender`
+  makes a smooth creature from a measured parts table and renders it from three sides; tune
+  its table against a side photo. Details in `references/3d-web.md`.
+  This route caps near 5/10 for "realistic": say so if it is all you have.
 - Medium-specific bars and techniques: `references/3d-web.md` for Three.js, WebGL and 3D scenes.
   Godot work: the godot skills (3d-essentials, rendering-pipeline, shader-basics).
 
@@ -41,25 +50,27 @@ Whole thing, end to end, so you can look at it. Serve web pages on a free port, 
 - Tools, scripts, apps: run them on real input and read the output; run the tests.
 - A console error, a failed request or a `BLANK` warning fails the round on the spot.
 
-## 5. Score like a harsh art director
+## 5. The judge decides, not you
 
-In `QUALITY.md` under `## Round N`: each check scored 0 to 10 against the reference (not against
-round 1), one line of evidence each, then the single biggest flaw. 8 means a professional would
-accept it. Be honest: a score you cannot back with what you saw in the picture is a 3 at most.
+You cannot grade your own work: builders score their own box horse 8/10. For anything visual run
 
-## 6. Fix the biggest flaw, then go back to 4
+`tack judge QUALITY.md shots/round-N/*.png --ref "<the real subject, e.g. horse side view>"`
 
-Stop when every check is 8 or more, or after 5 rounds. If an approach caps below 8 (the only asset is
-low-poly, no GPU feature), switch approach instead of polishing it, or say plainly what blocks it.
+It fetches a reference photo, and a separate judge (Claude, or the local model in a fresh context)
+describes what it sees, compares it with the photo, scores each check against fixed anchors and
+lists the five fixes that matter most. Exit 0 means every check is 8 or more. Its verdict is
+appended to `QUALITY.md`. In pi the gate will not let you stop until a judge verdict newer than
+your last edit passes. Never argue with the verdict or soften the bar.
 
-## 7. Second opinion (big or visual work)
+## 6. Fix what the judge named, then go back to 4
 
-`tack review QUALITY.md shots/round-N/*.png` sends the bar and the screenshots to Claude, which
-scores them and lists the top fixes. Do those fixes, look again, update the scores.
+Do fix 1 properly, then look and judge again. When the judge says the approach caps the result
+(boxes, a low-poly asset, no real hair), change the approach (step 2) instead of polishing it.
 
-## 8. Report
+## 7. Report
 
 First line: what you made and where. Then the best screenshot's path, and one line:
-`Checked: <how you looked> — scores <check: n/10, ...>`. Name anything below 8 and why.
-Never call it realistic, finished or AAA while a check is below 8. Never say "from scratch" for a
+`Checked: <how you looked> — judge <PASS|FAIL> <check: n/10, ...>`. Name anything below 8, why,
+and the one change that would fix it (often: "a real asset; send me a Sketchfab token").
+Never call it realistic, finished or AAA unless the judge passed it. Never say "from scratch" for a
 downloaded asset.

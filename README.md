@@ -204,36 +204,48 @@ files is never touched; `tack install` refreshes the block. Switch it off with `
 (or `tack off rules --pi` for one agent). In pi it also installs `extensions/tack-rules.ts`, which
 adds a short reminder before each run, since a local model follows AGENTS.md alone only half the time.
 
-## Quality: the `craft` skill and the gate
+## Quality: the `craft` skill, the judge and the gate
 
-A model left alone builds the first version that runs and says "here you go". Two parts stop that:
+A model left alone builds the first version that runs and says "here you go". Asked to score its
+own work, it gives a horse made of boxes 8/10 (self-preference: a model rates its own output higher
+than an outside judge does). So the builder never decides when it is done:
 
-- **`craft` skill** (every agent): for anything people will see or use, the model writes the bar first
-  (`QUALITY.md`: the ask, what a top studio would ship, 5 to 8 checks), researches how experts do it
-  and the best assets, builds, looks at the real result, scores each check 0 to 10, fixes the worst
-  flaw and repeats until every check is 8 or better (at most 5 rounds), then replies with a
-  `Checked:` line holding the scores.
-- **`craft-gate`** (pi and Claude Code): a run that changed files cannot end until the model has
-  looked at the result since its last edit (a screenshot it opened, for anything visual; a real run
-  otherwise) and replied with a `Checked:` line. In pi (`extensions/tack-craft.ts`) it also sends back
-  any score below 8, up to 4 extra rounds per prompt, and points build requests at the skill before
-  the model starts. In Claude Code it is a Stop hook that fires once, only for build requests.
-  `tack off craft-gate` switches it off.
+- **`craft` skill** (every agent): write the bar first (`QUALITY.md`: the ask, what a top studio
+  would ship, 5 to 8 checks, a kill list), pick an approach that can reach it (a real asset first for
+  realistic subjects), build, look at the real result, then let the judge decide; fix what the judge
+  names until it passes.
+- **`tack judge`**: a separate judge (Claude by default; the local model in a fresh context with
+  `--local`, or when Claude is missing) gets the bar without the builder's own scores, a reference
+  photo of the real subject (`--ref "horse side view"`, from Wikimedia Commons) and the
+  screenshots. It describes what it sees, compares with the photo, answers yes/no questions per
+  check, scores against fixed anchors (0-2 boxes or a toy ... 8 a studio would ship) and names the
+  five fixes that matter most. Exit 0 only when every check is 8 or more. The verdict goes to
+  `~/.cache/tack/craft/verdict.json` and is appended to `QUALITY.md`.
+- **`craft-gate`** (pi and Claude Code): in pi (`extensions/tack-craft.ts`), a visual build request
+  cannot end until a judge verdict newer than the last edit passes; each failed verdict's fixes are
+  sent back, up to 6 extra rounds, and the last round must say plainly what is still below the bar.
+  Other runs that changed files must run the result and reply with a `Checked:` line. In Claude Code
+  it is a Stop hook that fires once, only for build requests. `tack off craft-gate` switches it off.
 
-Two commands the skill uses:
+The commands the skill uses:
 
 ```
 tack look ./index.html --out shots/round-1 --shots 3 --every 1500 --orbit
-tack review QUALITY.md shots/round-1/*.png
+tack judge QUALITY.md shots/round-1/*.png --ref "horse side view"
+tack asset search "horse rigged" --thumbs shots/assets
+tack asset get <uid> --out assets/
+tack blender creature --out horse.glb --shots shots/blender
 ```
 
 `tack look` serves a local file or folder, opens it in headless Chrome (software WebGL; `--gpu` for
 the graphics card), saves the screenshots, and prints console errors, failed requests and a `BLANK`
 warning for an empty picture. `--orbit` drags the view between shots to see a 3D scene from more
 sides. It finds Chrome in the Puppeteer or Playwright cache, on `PATH`, or at `CHROME_PATH`.
-`tack review` asks Claude (`claude -p`, Opus unless `--model` or `TACK_REVIEW_MODEL` says otherwise)
-to score the screenshots against `QUALITY.md` and name the five fixes that matter most: the local
-model builds, Claude judges.
+`tack asset` searches downloadable Sketchfab models (licence, triangles, animations, thumbnails) and
+downloads one as glTF with a `CREDIT.txt`; downloading needs a free Sketchfab API token in
+`$SKETCHFAB_API_TOKEN` or `~/.config/tack/sketchfab-token`. `tack blender` runs a Blender script
+headless (native or the flatpak); `tack blender creature` builds one smooth organic creature from a
+measured parts table (a horse by default), exports GLB and renders three daylight views.
 
 ## Uninstall
 
