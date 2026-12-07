@@ -7,11 +7,12 @@ use crate::manifest::{self, InstallStep, Manifest, Skill, Tool};
 use crate::paths::{Harness, Paths};
 use crate::run::{self, Version};
 use crate::state::State;
-use crate::{agy, claude, pi, rules, store};
+use crate::{agy, claude, craft, pi, rules, store};
 
 pub enum Kind<'a> {
     Guard,
     Rules,
+    Craft,
     Skill(&'a Skill),
     Tool(&'a Tool),
 }
@@ -42,6 +43,14 @@ pub fn all(m: &Manifest) -> Vec<Component<'_>> {
         default: Harness::ALL.to_vec(),
         group: "",
         kind: Kind::Rules,
+    });
+    out.push(Component {
+        name: "craft-gate",
+        description: "No build ends until the model looked at it and scored it",
+        harnesses: vec![Harness::Claude, Harness::Pi],
+        default: vec![Harness::Claude, Harness::Pi],
+        group: "",
+        kind: Kind::Craft,
     });
     out.extend(m.skill.iter().map(|s| Component {
         name: &s.name,
@@ -100,6 +109,11 @@ pub fn set(
             })
         }
         Kind::Rules => Ok(if rules::set(paths, h, on)? {
+            Outcome::Changed
+        } else {
+            Outcome::Same
+        }),
+        Kind::Craft => Ok(if craft::set(paths, h, on)? {
             Outcome::Changed
         } else {
             Outcome::Same

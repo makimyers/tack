@@ -1,6 +1,7 @@
 mod agy;
 mod claude;
 mod components;
+mod craft;
 mod doctor;
 mod guard;
 mod link;
@@ -75,8 +76,28 @@ enum Cmd {
     },
     /// Run one ticket to a verified change: worker, independent check, one repair, resume, review
     Loop(Box<LoopArgs>),
+    /// Screenshots of a page, file or folder, with console errors and a blank check
+    #[command(
+        after_help = "Example: tack look ./index.html --out shots/round-1 --shots 3 --every 1500 --orbit\n\
+                  Options: --out DIR, --shots N, --every MS, --wait MS, --size WxH, --orbit (drag between shots), --gpu"
+    )]
+    Look {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
+    /// Claude scores a QUALITY.md bar against screenshots and lists the top fixes
+    #[command(after_help = "Example: tack review QUALITY.md shots/round-2/*.png [--model sonnet]")]
+    Review {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true)]
+        args: Vec<String>,
+    },
     /// Remove everything tack created (pi, T3 Code and Claude Code stay)
     Uninstall,
+    #[command(hide = true)]
+    CraftGate {
+        #[arg(long, value_parser = ["claude"])]
+        harness: String,
+    },
     #[command(hide = true)]
     Guard {
         #[arg(long, value_parser = ["claude", "pi", "agy"])]
@@ -216,6 +237,15 @@ fn main() {
     let cli = Cli::parse();
     let code = match cli.cmd {
         Some(Cmd::Guard { harness }) => guard_cmd(&harness),
+        Some(Cmd::CraftGate { .. }) => craft::gate_claude(),
+        Some(Cmd::Look { args }) => craft::helper("look", &args).unwrap_or_else(|e| {
+            eprintln!("tack: {e:#}");
+            1
+        }),
+        Some(Cmd::Review { args }) => craft::helper("review", &args).unwrap_or_else(|e| {
+            eprintln!("tack: {e:#}");
+            1
+        }),
         cmd => match Paths::from_env().and_then(|p| dispatch(&p, cmd)) {
             Ok(code) => code,
             Err(e) => {
@@ -245,6 +275,9 @@ fn dispatch(paths: &Paths, cmd: Option<Cmd>) -> Result<i32> {
         Some(Cmd::Loop(a)) => loop_cmd(paths, *a),
         Some(Cmd::Uninstall) => uninstall(paths),
         Some(Cmd::Guard { harness }) => Ok(guard_cmd(&harness)),
+        Some(Cmd::CraftGate { .. }) => Ok(craft::gate_claude()),
+        Some(Cmd::Look { args }) => craft::helper("look", &args),
+        Some(Cmd::Review { args }) => craft::helper("review", &args),
     }
 }
 
@@ -888,6 +921,7 @@ fn uninstall(paths: &Paths) -> Result<i32> {
     agy::remove_hook(paths)?;
     for h in Harness::ALL {
         rules::set(paths, h, false)?;
+        craft::set(paths, h, false)?;
     }
     link::remove(&paths.local_bin().join("tack"), &paths.tack)?;
     agy::revoke_loop(paths)?;

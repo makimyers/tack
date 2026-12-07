@@ -26,6 +26,9 @@ the owner (tack only wires the one `[local_model]` the owner names, see 3.5), ow
 | `tack doctor [--json]` | Checks prerequisites, base tools, links, hook, extension. Each failure prints the cause and one `fix:` line. Exit 1 if any check fails. |
 | `tack open` | Starts T3 Code (`t3`); says so when the `[local_model]` is off. |
 | `tack model [status\|on\|off]` | Shows, starts or stops the `[local_model]` (see 3.5). |
+| `tack look <url\|file\|dir> [--out DIR] [--shots N] [--every MS] [--wait MS] [--size WxH] [--orbit] [--gpu]` | Runs the embedded `assets/craft/craft.mjs` with Node: serves a local path over http, opens it in headless Chrome, saves PNG screenshots, prints console errors, failed requests and a `BLANK` line per empty shot. Exit 1 when any of those occur. |
+| `tack review <QUALITY.md> <image>... [--model M]` | Same helper: `claude -p` (Read only, Opus by default or `$TACK_REVIEW_MODEL`) scores the screenshots against the bar and lists the top five fixes. |
+| `tack craft-gate --harness claude` | Hidden. Claude Code Stop hook: blocks once when a build request changed files without a look since the last edit or a `Checked:` line. Never fails closed. |
 | `tack uninstall` | Refuses (exit 2) unless `$TACK_HOME` holds `bin/tack` or `state.toml`. Runs no tool `disable` steps: prints one line naming the tools still wired and `tack off <names>` to unwire them first. Then removes every link, the Claude hook and the pi extension that tack created, and `$TACK_HOME`. Never uninstalls pi, T3 Code, Claude Code or other tools; prints that they stay. |
 | `tack guard --harness <claude\|pi>` | Hidden. Hook entry point: reads one tool call as JSON on stdin, exits 0 (allow) or 2 (deny, reason on stderr). |
 
@@ -80,7 +83,13 @@ Three kinds. All share one namespace and one on/off state shape.
 
 1. **skill** — a directory containing `SKILL.md`. On = a symlink in that harness's skills dir.
 2. **tool** — an external program installed and wired by argv commands from the manifest.
-3. **builtin** — `guard` (hook + extension, implemented in Rust) and `rules`.
+3. **builtin** — `guard` (hook + extension, implemented in Rust), `rules` and `craft-gate`.
+
+`craft-gate` (`src/craft.rs`) is the quality gate, on for Claude Code and pi by default. pi gets
+`assets/pi/tack-craft.ts` at `~/.pi/agent/extensions/tack-craft.ts` (owned by its marker line, like
+the rules extension); Claude Code gets one `Stop` hook entry whose command contains
+`craft-gate --harness claude`. Off and `uninstall` remove both; `doctor` warns when either is
+missing or out of date.
 
 `rules` writes one block, `<!-- tack:rules:start -->`, the text of `assets/rules.md` (embedded),
 `<!-- tack:rules:end -->`, into `~/.claude/CLAUDE.md` and `~/.pi/agent/AGENTS.md`. On replaces the

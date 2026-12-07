@@ -136,6 +136,10 @@ impl Paths {
         self.pi.join("extensions").join("tack-rules.ts")
     }
 
+    pub fn pi_craft_extension(&self) -> PathBuf {
+        self.pi.join("extensions").join("tack-craft.ts")
+    }
+
     pub fn pi_extension(&self) -> PathBuf {
         self.pi.join("extensions").join("tack-guard.ts")
     }

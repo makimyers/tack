@@ -13,6 +13,16 @@ default = ["claude", "agy"]
 group = ""
 
 [[skill]]
+name = "craft"
+description = "Builds it to a written bar, looks, scores, fixes, repeats"
+source = "own"
+path = "craft"
+rev = ""
+harnesses = ["claude", "pi", "agy"]
+default = ["claude", "pi", "agy"]
+group = ""
+
+[[skill]]
 name = "game-studio"
 description = "Game folder jobs: tickets, verify gates, Godot kit, licences"
 source = "own"

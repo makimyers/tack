@@ -7,7 +7,8 @@ const REMINDER =
   "Reply rules: plain human words, as few lines as you can. " +
   "End every reply with two lines: `Done: <what you just finished>` and " +
   "`Next: <the one next step toward the goal, never none>`. " +
-  "If you have not read GOAL.md in this session, read it before you start.";
+  "If you have not read GOAL.md in this session, read it before you start. " +
+  "Short replies, never short work: look at the real result before you call it done.";
 
 export default function (pi: ExtensionAPI) {
   pi.on("before_agent_start", (event) => {

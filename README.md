@@ -124,7 +124,7 @@ tack loop clean --done                 # every finished ticket's worktree and re
 
 ## On by default
 
-- Both agents: `guard`, `rules`, `goal-loop`, `ticket`, `onboard`, `wrap`, `capture`, `breakdown`,
+- Both agents: `guard`, `rules`, `craft-gate`, `craft`, `goal-loop`, `ticket`, `onboard`, `wrap`, `capture`, `breakdown`,
   `multitree`, `i-have-adhd`, the default members of the `mattpocock` group, `rtk`.
 - Claude Code only: `one-thing`, `security-audit`, `local-worker` (hands tasks to the local model),
   the `superpowers` group (it adds about 1,200 prompt tokens in pi; `tack on superpowers --pi` turns
@@ -203,6 +203,37 @@ mistakes, not a defence against a hostile model.
 files is never touched; `tack install` refreshes the block. Switch it off with `tack off rules`
 (or `tack off rules --pi` for one agent). In pi it also installs `extensions/tack-rules.ts`, which
 adds a short reminder before each run, since a local model follows AGENTS.md alone only half the time.
+
+## Quality: the `craft` skill and the gate
+
+A model left alone builds the first version that runs and says "here you go". Two parts stop that:
+
+- **`craft` skill** (every agent): for anything people will see or use, the model writes the bar first
+  (`QUALITY.md`: the ask, what a top studio would ship, 5 to 8 checks), researches how experts do it
+  and the best assets, builds, looks at the real result, scores each check 0 to 10, fixes the worst
+  flaw and repeats until every check is 8 or better (at most 5 rounds), then replies with a
+  `Checked:` line holding the scores.
+- **`craft-gate`** (pi and Claude Code): a run that changed files cannot end until the model has
+  looked at the result since its last edit (a screenshot it opened, for anything visual; a real run
+  otherwise) and replied with a `Checked:` line. In pi (`extensions/tack-craft.ts`) it also sends back
+  any score below 8, up to 4 extra rounds per prompt, and points build requests at the skill before
+  the model starts. In Claude Code it is a Stop hook that fires once, only for build requests.
+  `tack off craft-gate` switches it off.
+
+Two commands the skill uses:
+
+```
+tack look ./index.html --out shots/round-1 --shots 3 --every 1500 --orbit
+tack review QUALITY.md shots/round-1/*.png
+```
+
+`tack look` serves a local file or folder, opens it in headless Chrome (software WebGL; `--gpu` for
+the graphics card), saves the screenshots, and prints console errors, failed requests and a `BLANK`
+warning for an empty picture. `--orbit` drags the view between shots to see a 3D scene from more
+sides. It finds Chrome in the Puppeteer or Playwright cache, on `PATH`, or at `CHROME_PATH`.
+`tack review` asks Claude (`claude -p`, Opus unless `--model` or `TACK_REVIEW_MODEL` says otherwise)
+to score the screenshots against `QUALITY.md` and name the five fixes that matter most: the local
+model builds, Claude judges.
 
 ## Uninstall
 

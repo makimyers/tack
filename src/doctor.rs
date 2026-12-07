@@ -8,7 +8,7 @@ use crate::link::{self, Status as LinkStatus};
 use crate::manifest::{self, Manifest};
 use crate::paths::{Harness, Paths};
 use crate::state::State;
-use crate::{agy, claude, pi, rules, run, store};
+use crate::{agy, claude, craft, pi, rules, run, store};
 
 const NODE_MIN: run::Version = [22, 19, 0];
 
@@ -207,6 +207,13 @@ pub fn run(paths: &Paths, m: &Manifest, state: &State) -> Vec<Check> {
                     ))
                 }
                 Kind::Rules => out.push(ok(&name, "rules block current".into())),
+                Kind::Craft if !craft::installed(paths, h) => out.push(check(
+                    Status::Warn,
+                    &name,
+                    "quality gate is missing or out of date".into(),
+                    "tack install".into(),
+                )),
+                Kind::Craft => out.push(ok(&name, "quality gate installed".into())),
                 Kind::Tool(t) if state.wired(c.name, h) => {
                     if let Some(file) = components::missing_marker(paths, t, h) {
                         out.push(check(
