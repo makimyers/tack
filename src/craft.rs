@@ -279,7 +279,13 @@ fn read_turn(transcript: &str) -> Turn {
                     _ => None,
                 };
                 if let Some(text) = text {
-                    if !text.trim_start().starts_with('<') {
+                    let harness = text.trim_start().starts_with('<');
+                    // A background task finishing starts a turn the owner did not ask for: the
+                    // build request before it no longer applies. Other harness text (reminders)
+                    // stays part of the current turn.
+                    if text.contains("<task-notification>") {
+                        t = Turn::default();
+                    } else if !harness {
                         t = Turn {
                             prompt: text,
                             ..Turn::default()
@@ -473,6 +479,18 @@ mod tests {
         );
         assert_eq!(t.prompt, "make a game");
         assert!(t.wrote);
+    }
+
+    #[test]
+    fn a_background_task_turn_is_not_the_build_request() {
+        let t = read_turn(
+            &(user("create a realistic 3d horse")
+                + &tool("Write", json!({"file_path": "/p/main.js"}))
+                + &say("Working on it.")
+                + &user("<task-notification><task-id>x</task-id></task-notification>")
+                + &say("Still running.")),
+        );
+        assert_eq!(verdict(&t), None);
     }
 
     #[test]
