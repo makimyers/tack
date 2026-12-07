@@ -1,8 +1,8 @@
 # repo source-url commit expected-tree patch
 fork-t3code https://github.com/pingdotgg/t3code.git bc0f04da94f64b5e487c598761a43b4cf06b2ac9 115c807fa70a303046fd3b5eb88fe491ddb9c680 patches/fork-t3code.patch
-fork-avalon git@github.com:makimyers/fork-avalon.git fa1cc5a126711339baed62bbfce26e4ad4a5795f - -
+fork-avalon git@github.com:makimyers/fork-avalon.git 6ec4c46e61a643b953f6ce0956b8385afe171691 - -
 fork-strata git@github.com:makimyers/fork-strata.git a77ab07b13c3ef35079365afc650a89ee59bf2ac - -
-tool-model-deck git@github.com:makimyers/tool-model-deck.git 8b550f00535757f84876854a0c25c01af1900cd7 - -
+tool-model-deck git@github.com:makimyers/tool-model-deck.git ec7c5b7bac1fb02e8beddb387b70300d589d4634 - -
 tool-claude-setup git@github.com:makimyers/tool-claude-setup.git 4867c2ea718a109eab685be2f5108e6a60801f43 - -
 tool-multitree git@github.com:makimyers/tool-multitree.git ba0953b4b9ace9f3281c3cd044e7b472c7afe8df - -
 game-brilliant git@github.com:makimyers/game-brilliant.git 31e944eaca3bbc7b6a14955ed32ba7c62c4cb005 - -
