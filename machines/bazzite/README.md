@@ -54,7 +54,7 @@ are still machine setup steps. The script prints their commands.
 |---|---|---|
 | Skills, guard, rules, T3 Code + pi + Claude Code wiring, local model switch | `tack` | the authority; change things here, then `tack install` |
 | T3 Code fork (pi model name, reply speed in tok/s) | `t3code` (clone: `~/Projects/fork-t3code`) | `sh machines/bazzite/t3-fork.sh` builds and installs it |
-| Avalon (the local model server, Qwen4, 512K) | `fork-avalon` (`local/`) | `local/qwen4-35b-uncensored` (seven-token prompt lookup + cut-head MTP, ~300 tok/s on file renames, 163-167 on new code) / `local/qwen4-35b` via `model-deck up qwen4-unc` / `qwen4` |
+| Avalon (the local model server, Qwen4, 512K) | `fork-avalon` (`local/`) | `local/qwen4-35b-uncensored` (two MTP drafts with the cut head, 146-157 tok/s across two sets of fresh prompts) / `local/qwen4-35b` via `model-deck up qwen4-unc` / `qwen4` |
 | ROCm SDK the Avalon build links | `fork-strata` (`.venv`, made by `setup.sh`) | also Strata's own models |
 | Model Deck (test bench for other models) | `tool-model-deck` | tray app, autostarts |
 | game-studio CLI and Godot verify kit | `tool-claude-setup` | used by the `game-studio` skill |
