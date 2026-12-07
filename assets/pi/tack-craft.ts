@@ -17,6 +17,16 @@ const IMAGE = /\.(png|jpe?g|webp|gif)$/i;
 const SHELL_WRITE =
   /(^|[^0-9&>])>{1,2}\s*(?!\/dev\/null|&)[\w.~/$"'-]|\btee\b|\bsed\s+-i|\bcurl\b[^|]*\s-[a-zA-Z]*o\s|\bwget\b|\bcp\b|\bmv\b|\bnpm (i|install)\b/;
 
+// Notes and scores (QUALITY.md, README.md) are not the work: writing them needs no new look.
+const NOTE = /\.(md|txt)$/i;
+const REDIRECT = /(?:^|[^0-9&>])>{1,2}\s*([^\s;|&<>]+)/g;
+function shellWrites(cmd: string): boolean {
+  if (/\btack look\b/.test(cmd) || !SHELL_WRITE.test(cmd)) return false;
+  const targets = [...cmd.matchAll(REDIRECT)].map((m) => m[1].replace(/["']/g, ""));
+  const other = /\btee\b|\bsed\s+-i|\bcurl\b|\bwget\b|\bcp\b|\bmv\b|\bnpm (i|install)\b/.test(cmd);
+  return other || targets.some((t) => t !== "/dev/null" && !NOTE.test(t));
+}
+
 const BAR =
   "If QUALITY.md is missing, write it first (craft skill): the ask word for word, what a top studio " +
   "or expert would ship for it, 5 to 8 checks you can pass or fail by looking, and a kill list. " +
@@ -57,6 +67,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_call", (event) => {
     const input = (event.input ?? {}) as Record<string, unknown>;
     if (event.toolName === "write" || event.toolName === "edit") {
+      if (NOTE.test(String(input.path ?? input.file_path ?? ""))) return undefined;
       wrote++;
       looked = false;
       ran = false;
@@ -65,7 +76,7 @@ export default function (pi: ExtensionAPI) {
       if (IMAGE.test(p)) looked = true;
     } else if (event.toolName === "bash") {
       const cmd = String(input.command ?? "");
-      if (SHELL_WRITE.test(cmd) && !/\btack look\b/.test(cmd)) {
+      if (shellWrites(cmd)) {
         wrote++;
         looked = false;
         ran = false;
@@ -92,8 +103,12 @@ export default function (pi: ExtensionAPI) {
     if (!wrote || rounds >= MAX_ROUNDS) return undefined;
     const make = MAKE.test(prompt);
     const visual = VISUAL.test(prompt);
-    const checked = /^\W*Checked:/im.test(lastText);
-    const scores = [...lastText.matchAll(/(\d+(?:\.\d+)?)\s*\/\s*10\b/g)].map((s) => Number(s[1]));
+    const checkedLine = lastText.split("\n").find((l) => /^\W*Checked:/i.test(l)) ?? "";
+    const checked = checkedLine !== "";
+    // Scores as "anatomy 8/10" or "anatomy 8", read from the Checked line only.
+    const scores = [...checkedLine.matchAll(/(?<![\d.\/])(\d+(?:\.\d+)?)(?:\s*\/\s*10)?(?!\d|\.\d|\s*(shots?|runs?|rounds?|errors?|views?|angles?|x\b))/gi)]
+      .map((s) => Number(s[1]))
+      .filter((n) => n <= 10);
     const low = scores.filter((s) => s < 8);
     const evidence = visual ? looked : looked || ran;
     if (evidence && checked && low.length === 0 && (!make || scores.length > 0)) return undefined;

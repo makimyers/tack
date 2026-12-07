@@ -241,6 +241,12 @@ fn is_image(p: &str) -> bool {
         .any(|e| p.ends_with(e))
 }
 
+/// Notes and scores (QUALITY.md, README.md) are not the work: writing them needs no new look.
+fn is_note(p: &str) -> bool {
+    let p = p.to_lowercase();
+    p.ends_with(".md") || p.ends_with(".txt")
+}
+
 /// Reads the transcript from the last prompt the person typed.
 fn read_turn(transcript: &str) -> Turn {
     let mut t = Turn::default();
@@ -288,6 +294,8 @@ fn read_turn(transcript: &str) -> Turn {
                             let input = b.get("input").cloned().unwrap_or(Value::Null);
                             let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or("");
                             match name {
+                                "Write" | "Edit" | "MultiEdit" | "NotebookEdit"
+                                    if is_note(s("file_path")) => {}
                                 "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
                                     t.wrote = true;
                                     t.looked = false;
@@ -420,6 +428,18 @@ mod tests {
                 + &say("Checked: looked")),
         );
         assert!(verdict(&t).is_some());
+    }
+
+    #[test]
+    fn writing_the_scores_needs_no_new_look() {
+        let t = read_turn(
+            &(user("create a realistic 3d horse")
+                + &tool("Write", json!({"file_path": "/p/main.js"}))
+                + &tool("Read", json!({"file_path": "/p/shots/shot-1.png"}))
+                + &tool("Edit", json!({"file_path": "/p/QUALITY.md"}))
+                + &say("Checked: looked — scores anatomy 8/10")),
+        );
+        assert_eq!(verdict(&t), None);
     }
 
     #[test]
