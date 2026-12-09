@@ -1,6 +1,6 @@
 # repo source-url commit expected-tree patch
 fork-t3code https://github.com/pingdotgg/t3code.git bc0f04da94f64b5e487c598761a43b4cf06b2ac9 115c807fa70a303046fd3b5eb88fe491ddb9c680 patches/fork-t3code.patch
-fork-avalon git@github.com:makimyers/fork-avalon.git 6b3c2b954440014df80894b72da80f8508ee4ab6 - -
+fork-avalon git@github.com:makimyers/fork-avalon.git c303d7a6c305ee5e6604e749fe29dc068c1e30b4 - -
 fork-strata git@github.com:makimyers/fork-strata.git a77ab07b13c3ef35079365afc650a89ee59bf2ac - -
 tool-model-deck git@github.com:makimyers/tool-model-deck.git 05216edcde1703d6f6eda5c98d82b8a7daa448db - -
 tool-claude-setup git@github.com:makimyers/tool-claude-setup.git 4867c2ea718a109eab685be2f5108e6a60801f43 - -
